@@ -15,11 +15,11 @@ var logTextZhCN []byte
 // logTexts is the translation table DEFAULT_LANGUAGE selected; nil prints English.
 var logTexts map[string]string
 
-// SetLogLanguage selects the language of server log lines. A language that
-// starts with "zh" prints the Chinese text; anything else prints English.
+// SetLogLanguage defaults server logs to Chinese when no language is configured.
 func SetLogLanguage(language string) {
 	logTexts = nil
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(language)), "zh") {
+	language = strings.ToLower(strings.TrimSpace(language))
+	if language != "" && !strings.HasPrefix(language, "zh") {
 		return
 	}
 	_ = Unmarshal(logTextZhCN, &logTexts)
