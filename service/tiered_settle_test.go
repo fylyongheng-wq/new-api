@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"math"
 	"math/rand"
 	"net/http"
@@ -14,9 +15,11 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // Claude Sonnet-style tiered expression: standard vs long-context
@@ -32,6 +35,43 @@ const cacheExpr = `tier("default", p * 2 + c * 10 + cr * 0.2 + cc * 2.5 + cc1h *
 const probeExpr = `param("service_tier") == "fast" ? tier("fast", p * 4 + c * 20) : tier("normal", p * 2 + c * 10)`
 
 const testQuotaPerUnit = 500_000.0
+
+// TestCNYBillingSession 验证人民币公式的金额直接进入钱包，且重试不重复扣款。
+func TestCNYBillingSession(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() {
+		model.DB = previousDB
+		assert.NoError(t, pool.Close())
+	})
+	require.NoError(t, db.AutoMigrate(&model.CNYWallet{}, &model.CNYWalletCharge{}))
+	wallet := model.CNYWallet{UserID: 1, Balance: 1_000_000}
+	require.NoError(t, db.Create(&wallet).Error)
+
+	ctx := context.Background()
+	request := billingexpr.RequestInput{Headers: map[string]string{"X-Test": "yes"}}
+	pricing := `tier("base", p * 2) * (header("x-test") == "yes" ? 0.5 : 1)`
+	session, err := BeginCNYBilling(ctx, wallet.UserID, "cny-request", pricing, false, decimal.NewFromInt(1), billingexpr.TokenParams{P: 1000}, request)
+	require.NoError(t, err)
+	for range 2 {
+		amount, trace, err := session.Settle(ctx, billingexpr.TokenParams{P: 1500}, request)
+		require.NoError(t, err)
+		assert.Equal(t, "0.00150000", amount.String())
+		require.Len(t, trace.RequestRules, 1)
+		assert.True(t, trace.RequestRules[0].Matched)
+	}
+	cancelled, err := BeginCNYBilling(ctx, wallet.UserID, "cny-cancelled", pricing, false, decimal.NewFromInt(1), billingexpr.TokenParams{P: 1000}, request)
+	require.NoError(t, err)
+	require.NoError(t, cancelled.Refund(ctx))
+	require.NoError(t, cancelled.Refund(ctx))
+	require.NoError(t, db.First(&wallet, wallet.ID).Error)
+	assert.Equal(t, "0.00850000", wallet.Balance.String())
+}
 
 func makeSnapshot(expr string, groupRatio float64, estPrompt, estCompletion int) *billingexpr.BillingSnapshot {
 	return &billingexpr.BillingSnapshot{

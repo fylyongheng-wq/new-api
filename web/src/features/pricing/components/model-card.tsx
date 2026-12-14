@@ -334,6 +334,12 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           className='mt-auto flex min-w-0 flex-col gap-1.5'
         >
           <ModelBillingModeBadge model={props.model} appearance='caption' />
+          {props.model.cny_price ? (
+            <span className='text-muted-foreground text-xs break-words'>
+              {t('CNY billing')}:{' '}
+              <span className='text-foreground'>{props.model.cny_price}</span>
+            </span>
+          ) : null}
           {dynamicSummary?.providerCount && (
             <span className='text-muted-foreground text-xs break-words'>
               {t('{{count}} providers', {

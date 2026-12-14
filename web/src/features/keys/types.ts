@@ -28,6 +28,8 @@ export const apiKeySchema = z.object({
   key: z.string(),
   status: z.number(), // 1: enabled, 2: disabled, 3: expired, 4: exhausted
   remain_quota: z.number(),
+  remaining_cny: z.string().optional(),
+  billing_currency: z.literal('CNY').optional(),
   used_quota: z.number(),
   unlimited_quota: z.boolean(),
   expired_time: z.number(), // -1 for never expires
@@ -87,6 +89,7 @@ export interface SearchApiKeysParams {
 export interface ApiKeyFormData {
   name: string
   remain_quota: number
+  remaining_cny?: string
   expired_time: number
   unlimited_quota: boolean
   model_limits_enabled: boolean

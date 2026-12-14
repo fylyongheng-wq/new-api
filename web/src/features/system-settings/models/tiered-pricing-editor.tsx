@@ -103,6 +103,7 @@ import {
 import { cn } from '@/lib/utils'
 
 import {
+  BillingConditionValueInput,
   BillingTimeProbeFields,
   BillingTimeRangeFields,
 } from './billing-time-fields'
@@ -367,7 +368,10 @@ function RuleConditionRow({
   onRemove,
 }: RuleConditionRowProps) {
   const { t } = useTranslation()
-  const matchOptions = getRequestRuleMatchOptions(condition.source)
+  const matchOptions = getRequestRuleMatchOptions(
+    condition.source,
+    condition.source === SOURCE_TIME ? condition.timeFunc : undefined
+  )
   const getMatchLabel = (mode: string) => {
     switch (mode) {
       case MATCH_EQ:
@@ -412,11 +416,24 @@ function RuleConditionRow({
   const renderTimeCondition = (timeCond: TimeCondition) => (
     <>
       <BillingTimeProbeFields
+        includeClock
         probe={timeCond.timeFunc}
         timezone={timeCond.timezone}
-        onChange={(timeFunc, timezone) =>
-          onChange({ ...timeCond, timeFunc: timeFunc as TimeFunc, timezone })
-        }
+        onChange={(timeFunc, timezone) => {
+          if (timeFunc === timeCond.timeFunc) {
+            onChange({ ...timeCond, timezone })
+            return
+          }
+          onChange({
+            ...timeCond,
+            timeFunc: timeFunc as TimeFunc,
+            timezone,
+            mode: timeCond.mode === MATCH_LTE ? MATCH_LT : timeCond.mode,
+            value: '',
+            rangeStart: '',
+            rangeEnd: '',
+          })
+        }}
       />
       <Select
         items={matchOptions.map((option) => ({
@@ -441,6 +458,7 @@ function RuleConditionRow({
       </Select>
       {timeCond.mode === MATCH_RANGE ? (
         <BillingTimeRangeFields
+          probe={timeCond.timeFunc}
           normalizeNumberDrafts
           start={timeCond.rangeStart}
           end={timeCond.rangeEnd}
@@ -449,13 +467,11 @@ function RuleConditionRow({
           }
         />
       ) : (
-        <DraftNumberInput
+        <BillingConditionValueInput
+          probe={timeCond.timeFunc}
+          normalizeNumberDrafts
           value={timeCond.value}
-          onValueChange={(value) =>
-            onChange({ ...timeCond, value: String(value) })
-          }
-          placeholder={t('Value')}
-          className='w-24'
+          onChange={(value) => onChange({ ...timeCond, value })}
         />
       )}
     </>
@@ -559,6 +575,17 @@ type RuleGroupCardProps = {
   onRemove: () => void
 }
 
+function hasIncompleteTimeCondition(groups: RequestRuleGroup[]): boolean {
+  return groups.some((group) =>
+    group.conditions.some((condition) => {
+      if (condition.source !== SOURCE_TIME) return false
+      return condition.mode === MATCH_RANGE
+        ? !condition.rangeStart || !condition.rangeEnd
+        : !condition.value
+    })
+  )
+}
+
 function RuleGroupCard({
   group,
   index,
@@ -592,6 +619,26 @@ function RuleGroupCard({
         <Badge variant='outline'>
           {t('Rule group')} #{index + 1}
         </Badge>
+        <Select
+          items={[
+            { value: 'all', label: t('All conditions') },
+            { value: 'any', label: t('Any condition') },
+          ]}
+          value={group.match ?? 'all'}
+          onValueChange={(match) => match && onChange({ ...group, match })}
+        >
+          <SelectTrigger
+            aria-label={t('Condition group')}
+            size='sm'
+            className='ml-auto w-36'
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent alignItemWithTrigger={false}>
+            <SelectItem value='all'>{t('All conditions')}</SelectItem>
+            <SelectItem value='any'>{t('Any condition')}</SelectItem>
+          </SelectContent>
+        </Select>
         <Button
           variant='ghost'
           size='icon'
@@ -1173,7 +1220,9 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
       visualDocument ? serializeVisualBillingDocument(visualDocument) : null,
     [visualDocument]
   )
-  const invalidDraft = editorMode === 'visual' && serialized?.ok === false
+  const invalidDraft =
+    editorMode === 'visual' &&
+    (serialized?.ok === false || hasIncompleteTimeCondition(requestRuleGroups))
   const canUseVisualRules =
     !ruleExpr || tryParseRequestRuleExpr(ruleExpr) !== null
   const effectiveExpr = baseExpr
@@ -1246,6 +1295,7 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
   const handleRuleGroupsChange = useCallback(
     (next: RequestRuleGroup[]) => {
       setRequestRuleGroups(next)
+      if (hasIncompleteTimeCondition(next)) return
       const rules = buildRequestRuleExpr(next)
       setRuleExpr(rules)
       onRequestRuleExprChange(rules)

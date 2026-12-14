@@ -30,6 +30,7 @@ import {
 } from '@/components/ui/select'
 import {
   COMMON_TIMEZONES,
+  formatClockMinutes,
   TIME_FUNCS,
 } from '@/features/pricing/lib/billing-expr'
 import type { VisualComparison } from '@/features/pricing/lib/billing-expression/visual'
@@ -40,6 +41,7 @@ import { DraftNumberInput } from './draft-number-input'
 const PROBE_LABELS = {
   hour: 'Hour of day',
   minute: 'Minute',
+  clock: 'Time',
   weekday: 'Weekday',
   month: 'Month number',
   day: 'Day of month',
@@ -48,17 +50,36 @@ const PROBE_LABELS = {
   len: 'Full input length',
 } as const
 
-export function BillingTimeProbeFields(props: {
-  probe: VisualComparison['probe']
+type ClockAwareProbe = VisualComparison['probe'] | 'clock'
+
+type TimeProbeFieldsProps = {
   timezone: string
   includeTokens?: boolean
   invalidTimezone?: boolean
-  onChange: (probe: VisualComparison['probe'], timezone: string) => void
-}) {
+} & (
+  | {
+      includeClock: true
+      probe: ClockAwareProbe
+      onChange: (probe: ClockAwareProbe, timezone: string) => void
+    }
+  | {
+      includeClock?: false
+      probe: VisualComparison['probe']
+      onChange: (probe: VisualComparison['probe'], timezone: string) => void
+    }
+)
+
+export function BillingTimeProbeFields(props: TimeProbeFieldsProps) {
   const { t } = useTranslation()
-  const probes: VisualComparison['probe'][] = [...TIME_FUNCS]
+  const probes: ClockAwareProbe[] = [...TIME_FUNCS]
+  if (props.includeClock) probes.push('clock')
   if (props.includeTokens) probes.push('len', 'p', 'c')
-  const isTime = (TIME_FUNCS as readonly string[]).includes(props.probe)
+  const isTime =
+    props.probe === 'clock' || TIME_FUNCS.some((probe) => probe === props.probe)
+  const handleChange = (probe: ClockAwareProbe, timezone: string) => {
+    if (props.includeClock) props.onChange(probe, timezone)
+    else if (probe !== 'clock') props.onChange(probe, timezone)
+  }
   const zones = COMMON_TIMEZONES.map((zone) => ({
     value: zone.value,
     label: zone.value,
@@ -75,7 +96,7 @@ export function BillingTimeProbeFields(props: {
         }))}
         value={props.probe}
         onValueChange={(probe) =>
-          probe && props.onChange(probe, props.timezone || 'UTC')
+          probe && handleChange(probe, props.timezone || 'UTC')
         }
       >
         <SelectTrigger
@@ -102,7 +123,7 @@ export function BillingTimeProbeFields(props: {
             value={props.timezone}
             allowCustomValue
             onValueChange={(timezone) =>
-              timezone !== null && props.onChange(props.probe, timezone)
+              timezone !== null && handleChange(props.probe, timezone)
             }
             className='w-full'
           />
@@ -119,9 +140,29 @@ export function BillingConditionValueInput(props: {
   label?: string
   invalid?: boolean
   normalizeNumberDrafts?: boolean
-  probe?: VisualComparison['probe']
+  probe?: ClockAwareProbe
 }) {
   const { t, i18n } = useTranslation()
+  if (props.probe === 'clock') {
+    return (
+      <Input
+        type='time'
+        aria-label={props.label ?? t('Condition value')}
+        aria-invalid={props.invalid || undefined}
+        value={formatClockMinutes(props.value)}
+        onChange={(event) => {
+          const clock = event.target.value
+          if (!clock) {
+            props.onChange('')
+            return
+          }
+          const [hours, minutes] = clock.split(':').map(Number)
+          props.onChange(String(hours * 60 + minutes))
+        }}
+        className='w-32'
+      />
+    )
+  }
   if (
     props.probe === 'weekday' &&
     !props.normalizeNumberDrafts &&
@@ -190,7 +231,7 @@ export function BillingTimeRangeFields(props: {
   invalidStart?: boolean
   invalidEnd?: boolean
   normalizeNumberDrafts?: boolean
-  probe?: VisualComparison['probe']
+  probe?: ClockAwareProbe
   onChange: (start: string, end: string) => void
 }) {
   const { t } = useTranslation()

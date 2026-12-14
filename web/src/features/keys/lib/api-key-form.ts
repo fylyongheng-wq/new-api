@@ -28,7 +28,11 @@ import type { ApiKey, ApiKeyFormData } from '../types'
 // Form Schema
 // ============================================================================
 
-export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
+export function getApiKeyFormSchema(
+  t: TFunction,
+  maxAutoGroups = 5,
+  cnyOnly = false
+) {
   const autoGroupLimit =
     Number.isInteger(maxAutoGroups) && maxAutoGroups > 0 ? maxAutoGroups : 5
 
@@ -36,6 +40,7 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
     .object({
       name: z.string().min(1, t('Please enter a name')),
       remain_quota_dollars: z.number().optional(),
+      remaining_cny: z.string().optional(),
       expired_time: z.date().nullable(),
       unlimited_quota: z.boolean(),
       model_limits: z.array(z.string()),
@@ -82,6 +87,17 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
       }
 
       if (data.unlimited_quota) {
+        return
+      }
+
+      if (cnyOnly) {
+        if (!/^\d{1,11}(\.\d{1,8})?$/.test(data.remaining_cny ?? '')) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['remaining_cny'],
+            message: t('Enter a valid CNY amount with up to 8 decimal places'),
+          })
+        }
         return
       }
 
@@ -139,13 +155,17 @@ export function getApiKeyFormDefaultValues(
  * Transform form data to API payload
  */
 export function transformFormDataToPayload(
-  data: ApiKeyFormValues
+  data: ApiKeyFormValues,
+  cnyOnly = false
 ): ApiKeyFormData {
   return {
     name: data.name,
-    remain_quota: data.unlimited_quota
-      ? 0
-      : parseQuotaFromDollars(data.remain_quota_dollars || 0),
+    remaining_cny:
+      cnyOnly && !data.unlimited_quota ? data.remaining_cny : undefined,
+    remain_quota:
+      cnyOnly || data.unlimited_quota
+        ? 0
+        : parseQuotaFromDollars(data.remain_quota_dollars || 0),
     expired_time: data.expired_time
       ? Math.floor(data.expired_time.getTime() / 1000)
       : -1,
@@ -180,6 +200,7 @@ export function transformApiKeyToFormDefaults(
 
   return {
     name: apiKey.name,
+    remaining_cny: apiKey.remaining_cny,
     remain_quota_dollars: apiKey.unlimited_quota
       ? 0
       : quotaUnitsToDollars(apiKey.remain_quota),

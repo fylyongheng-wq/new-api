@@ -121,6 +121,8 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.GET("/aff", controller.GetAffCode)
 				selfRoute.GET("/topup/info", controller.GetTopUpInfo)
 				selfRoute.GET("/topup/self", controller.GetUserTopUps)
+				selfRoute.GET("/cny/wallet", middleware.DisableCache(), controller.GetCNYWallet)
+				selfRoute.POST("/cny/pay", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.RequestCNYEpay)
 				selfRoute.POST("/topup", middleware.CriticalRateLimit(), controller.TopUp)
 				selfRoute.POST("/pay", middleware.CriticalRateLimit(), controller.RequestEpay)
 				selfRoute.POST("/amount", controller.RequestAmount)
@@ -178,6 +180,8 @@ func SetApiRouter(router *gin.Engine) {
 		subscriptionRoute.Use(middleware.UserAuth())
 		{
 			subscriptionRoute.GET("/plans", controller.GetSubscriptionPlans)
+			subscriptionRoute.GET("/cny/plans", middleware.DisableCache(), controller.GetCNYSubscriptionPlans)
+			subscriptionRoute.POST("/cny/balance/pay", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.PurchaseCNYSubscriptionFromWallet)
 			subscriptionRoute.GET("/self", controller.GetSubscriptionSelf)
 			subscriptionRoute.PUT("/self/preference", controller.UpdateSubscriptionPreference)
 			subscriptionRoute.POST("/balance/pay", middleware.CriticalRateLimit(), controller.SubscriptionRequestBalancePay)
@@ -193,6 +197,10 @@ func SetApiRouter(router *gin.Engine) {
 			subscriptionAdminRoute.POST("/plans", controller.AdminCreateSubscriptionPlan)
 			subscriptionAdminRoute.PUT("/plans/:id", controller.AdminUpdateSubscriptionPlan)
 			subscriptionAdminRoute.PATCH("/plans/:id", controller.AdminUpdateSubscriptionPlanStatus)
+			subscriptionAdminRoute.GET("/cny/plans", controller.AdminListCNYSubscriptionPlans)
+			subscriptionAdminRoute.POST("/cny/plans", controller.AdminCreateCNYSubscriptionPlan)
+			subscriptionAdminRoute.PUT("/cny/plans/:id", controller.AdminUpdateCNYSubscriptionPlan)
+			subscriptionAdminRoute.DELETE("/cny/plans/:id", controller.AdminDeleteCNYSubscriptionPlan)
 			subscriptionAdminRoute.POST("/bind", controller.AdminBindSubscription)
 			subscriptionAdminRoute.POST("/plans/:id/subscriptions/reset", controller.AdminResetPlanSubscriptions)
 

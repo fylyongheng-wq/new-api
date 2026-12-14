@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -176,6 +177,53 @@ func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			engine.ServeHTTP(recorder, req)
 			assert.Equal(t, tc.want, recorder.Code)
+			assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
+		})
+	}
+}
+
+// TestCNYWalletRoutesRequireWalletScopes 验证人民币钱包的读写权限分别检查。
+func TestCNYWalletRoutesRequireWalletScopes(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}))
+	common.OptionMapRWMutex.Lock()
+	previous := common.OptionMap
+	common.OptionMap = maps.Clone(previous)
+	delete(common.OptionMap, "billing_setting.cny_wallet_enabled")
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previous
+		common.OptionMapRWMutex.Unlock()
+	})
+	engine := gin.New()
+	SetApiRouter(engine)
+	for _, tc := range []struct {
+		name, method, path, scope string
+		want                      int
+	}{
+		{"guest", http.MethodGet, "/api/user/cny/wallet", "", http.StatusUnauthorized},
+		{"profile", http.MethodGet, "/api/user/cny/wallet", "profile:read", http.StatusForbidden},
+		{"wallet-read", http.MethodGet, "/api/user/cny/wallet", "wallet:read", http.StatusNotFound},
+		{"wallet-read-cannot-pay", http.MethodPost, "/api/user/cny/pay", "wallet:read", http.StatusForbidden},
+		{"wallet-write", http.MethodPost, "/api/user/cny/pay", "wallet:write", http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			if tc.scope != "" {
+				user := model.User{Username: tc.name, AffCode: tc.name, Role: common.RoleCommonUser, Group: "default", Status: common.UserStatusEnabled}
+				require.NoError(t, model.DB.Create(&user).Error)
+				suffix, err := common.GenerateRandomCharsKey(43)
+				require.NoError(t, err)
+				raw := model.AccessTokenPrefix + suffix
+				token := model.UserAccessToken{Name: tc.name, TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+				require.NoError(t, token.SetScopes([]string{tc.scope}))
+				require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
+				req.Header.Set("Authorization", "Bearer "+raw)
+			}
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, req)
+			assert.Equal(t, tc.want, recorder.Code, recorder.Body.String())
 			assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
 		})
 	}

@@ -1,6 +1,8 @@
 package relay
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
@@ -42,6 +44,12 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 	}
 	info.SetEstimatePromptTokens(tokens)
 
+	if configured, apiErr := prepareCNYRequestBilling(c, info, tokens); configured {
+		return apiErr
+	}
+	if common.CNYBillingOnly() {
+		return types.NewErrorWithStatusCode(fmt.Errorf("CNY price required for model %s", info.OriginModelName), types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
 	priceData, err := helper.ModelPriceHelper(c, info, tokens, meta)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest))
@@ -60,6 +68,12 @@ func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, api
 		return nil
 	}
 	apiErr = service.NormalizeViolationFeeError(apiErr)
+	if info.CNYBilling != nil {
+		if err := info.CNYBilling.Refund(context.WithoutCancel(c.Request.Context())); err != nil {
+			logger.LogError(c, common.LogText("error settling billing: %s", err.Error()))
+		}
+		return apiErr
+	}
 	if info.Billing != nil {
 		info.Billing.Refund(c)
 	}

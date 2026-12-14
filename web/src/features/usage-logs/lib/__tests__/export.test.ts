@@ -72,6 +72,24 @@ async function chineseTranslator() {
 }
 
 describe('usage log CSV export', () => {
+  test('keeps the original CNY charge in the cost column', async () => {
+    const t = await chineseTranslator()
+    const header = getLogCsvHeader(false, t)
+    const row = getLogCsvRow(
+      {
+        ...consumeLog,
+        quota: 0,
+        other: JSON.stringify({
+          billing_currency: 'CNY',
+          billing_amount: '0.00312441',
+        }),
+      },
+      false,
+      t
+    )
+    expect(row[header.indexOf('Cost')]).toBe('¥0.00312441')
+  })
+
   test('header in the user view has no user or channel column', async () => {
     const t = await chineseTranslator()
 

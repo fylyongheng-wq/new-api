@@ -280,3 +280,10 @@ const (
 	TopUpStatusFailed  = "failed"
 	TopUpStatusExpired = "expired"
 )
+
+// CNYBillingOnly 返回是否只接受人民币计费的请求。
+func CNYBillingOnly() bool {
+	OptionMapRWMutex.RLock()
+	defer OptionMapRWMutex.RUnlock()
+	return OptionMap["billing_setting.cny_billing_only"] == "true"
+}

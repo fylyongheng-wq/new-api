@@ -39,6 +39,8 @@ import type {
   WaffoPaymentResponse,
   WaffoPancakePaymentRequest,
   WaffoPancakePaymentResponse,
+  CNYWalletData,
+  CNYSubscriptionPlanData,
 } from './types'
 
 // ============================================================================
@@ -50,6 +52,41 @@ import type {
  */
 export function isApiSuccess(response: ApiResponse): boolean {
   return response.success === true || response.message === 'success'
+}
+
+export async function getCNYWallet(
+  page: number
+): Promise<ApiResponse<CNYWalletData>> {
+  const res = await api.get('/api/user/cny/wallet', { params: { p: page } })
+  return res.data
+}
+
+export async function requestCNYPayment(request: {
+  amount: string
+  payment_method: string
+}): Promise<PaymentResponse> {
+  const res = await api.post('/api/user/cny/pay', request, {
+    skipBusinessError: true,
+  } as Record<string, unknown>)
+  return res.data
+}
+
+export async function getCNYSubscriptionPlans(): Promise<
+  ApiResponse<CNYSubscriptionPlanData[]>
+> {
+  const res = await api.get('/api/subscription/cny/plans')
+  return res.data
+}
+
+export async function purchaseCNYSubscription(
+  planId: number,
+  orderId: string
+): Promise<ApiResponse> {
+  const res = await api.post('/api/subscription/cny/balance/pay', {
+    plan_id: planId,
+    order_id: orderId,
+  })
+  return res.data
 }
 
 /**

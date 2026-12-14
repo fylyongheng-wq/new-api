@@ -28,6 +28,8 @@ import {
   getCachePriceLabels,
   getTierCachePricingMode,
 } from '@/features/pricing/lib/cache-pricing'
+import { formatRecordedCNYAmount } from '@/lib/currency'
+import { formatLogQuota } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 
 import type { UsageLog } from '../data/schema'
@@ -172,6 +174,20 @@ export function parseLogOther(other: string): LogOtherData | null {
     console.error('Failed to parse log other field:', error)
     return null
   }
+}
+
+// 优先使用账本记录的人民币金额，旧日志继续使用其原有额度格式。
+export function formatUsageLogCost(
+  quota: number,
+  other: LogOtherData | null
+): string {
+  if (other?.billing_currency === 'CNY') {
+    const amount = other.billing_amount
+    return typeof amount === 'string' && /^-?\d{1,11}\.\d{8}$/.test(amount)
+      ? formatRecordedCNYAmount(amount)
+      : '-'
+  }
+  return formatLogQuota(quota)
 }
 
 export function getReasoningEffortVariant(

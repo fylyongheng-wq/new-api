@@ -85,6 +85,8 @@ export type PricingModel = {
   billing_mode?: string
   /** Raw expression describing dynamic / tiered billing */
   billing_expr?: string
+  /** RMB billing expression configured for this model, when it bills in CNY */
+  cny_price?: string
   /** Task-plugin usage facts and their billing units. */
   billing_usage_schema?: BillingUsageSchema
   /** Display-only labeled usage vectors for pricing examples. */
@@ -123,10 +125,17 @@ export type ModelCapability =
   | 'caching'
   | 'embeddings'
 
+export type PricingCNYPrices = {
+  chat?: Record<string, string>
+  image?: Record<string, string>
+  task?: Record<string, string>
+}
+
 export type PricingData = {
   success: boolean
   message?: string
   data: PricingModel[]
+  cny_prices?: PricingCNYPrices
   vendors: PricingVendor[]
   group_ratio: Record<string, number>
   usable_group: Record<string, { desc: string; ratio: number }>

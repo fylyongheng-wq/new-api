@@ -88,6 +88,8 @@ export interface ApiResponse<T = unknown> {
 // ============================================================================
 
 export interface SystemStatus {
+  cny_wallet_enabled?: boolean
+  cny_billing_only?: boolean
   success?: boolean
   message?: string
   data?: {

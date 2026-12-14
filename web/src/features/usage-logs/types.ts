@@ -307,6 +307,8 @@ export interface LogOtherData {
   // settlement run.
   billing_mode?: string
   billing_unit?: 'token' | 'request'
+  billing_currency?: 'CNY'
+  billing_amount?: string
   fixed_price?: number
   image_count?: number
   expr_b64?: string
@@ -372,6 +374,7 @@ export interface LogOtherData {
  */
 export interface LogStatistics {
   quota: number
+  cny_amount?: string
   rpm: number
   tpm: number
 }

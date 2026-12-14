@@ -19,8 +19,10 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func confirmPaymentComplianceForTest(t *testing.T) {
@@ -358,6 +360,81 @@ func TestEpayCallbacksVerifyBeforeSettlement(t *testing.T) {
 		cases = append(cases, epayCallbackCase{name: row.name, params: params, validPending: row.validPending})
 	}
 	assertEpayCallbacksVerifyBeforeSettlement(t, cases)
+}
+
+// TestCNYEpayPayment 验证人民币订单、实付校验以及重复回调只到账一次。
+func TestCNYEpayPayment(t *testing.T) {
+	setupEpayCallbackTest(t)
+	common.OptionMapRWMutex.Lock()
+	previousOptions := common.OptionMap
+	common.OptionMap = maps.Clone(previousOptions)
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
+	common.OptionMap["billing_setting.cny_wallet_enabled"] = "true"
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+	operation_setting.GetPaymentSetting().EpaySignType = operation_setting.EpaySignTypeMD5
+	operation_setting.EpayKey = "test-key"
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	model.DB = db
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { assert.NoError(t, pool.Close()) })
+	require.NoError(t, db.AutoMigrate(&model.CNYWallet{}, &model.CNYTopUp{}))
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Set("id", 7)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/cny/pay", strings.NewReader(`{"amount":"12.34000000","payment_method":"alipay"}`))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	RequestCNYEpay(ctx)
+	var result struct {
+		Message string            `json:"message"`
+		Data    map[string]string `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+	require.Equal(t, "success", result.Message, recorder.Body.String())
+	require.Equal(t, "12.34", result.Data["money"])
+	trade := result.Data["out_trade_no"]
+	require.True(t, strings.HasPrefix(trade, cnyEpayTradePrefix))
+
+	fields := map[string]string{
+		"type": "alipay", "name": trade, "out_trade_no": trade,
+		"trade_status": epay.StatusTradeSuccess,
+	}
+	router := gin.New()
+	router.GET("/api/user/epay/notify", EpayNotify)
+	for _, tc := range []struct{ money, want string }{{"12.33", "fail"}, {"12.34", "success"}, {"12.34", "success"}} {
+		fields["money"] = tc.money
+		signed, err := GetEpayClient().SignParams(fields)
+		require.NoError(t, err)
+		query := url.Values{}
+		for key, value := range signed {
+			query.Set(key, value)
+		}
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/user/epay/notify?"+query.Encode(), nil))
+		assert.Equal(t, tc.want, res.Body.String())
+	}
+	var wallet model.CNYWallet
+	require.NoError(t, db.Where("user_id = ?", 7).Take(&wallet).Error)
+	assert.Equal(t, "12.34000000", wallet.Balance.String())
+	require.NoError(t, db.Create(&model.CNYTopUp{UserID: 8, TradeNo: "another-users-order", Amount: 100_000_000, PaymentMethod: "alipay", Status: common.TopUpStatusPending}).Error)
+	walletResponse := httptest.NewRecorder()
+	walletCtx, _ := gin.CreateTestContext(walletResponse)
+	walletCtx.Set("id", 7)
+	walletCtx.Request = httptest.NewRequest(http.MethodGet, "/api/user/cny/wallet?user_id=8", nil)
+	GetCNYWallet(walletCtx)
+	assert.Contains(t, walletResponse.Body.String(), `"balance":"12.34000000"`)
+	assert.Contains(t, walletResponse.Body.String(), trade)
+	assert.NotContains(t, walletResponse.Body.String(), "another-users-order")
 }
 
 func TestEpayRSAModeSignsOrdersAndVerifiesCallbacks(t *testing.T) {

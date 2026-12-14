@@ -49,11 +49,18 @@ const originalGet = apiClient.get
 const originalPost = apiClient.post
 let renderedDrawer: RenderedDrawer | null = null
 
-function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
+function installApiFixtures(
+  createdPayloads: Array<Record<string, unknown>>,
+  cnyOnly = false
+) {
   apiClient.get = async (url) => {
     switch (url) {
       case '/api/status':
-        return { data: { data: { default_use_auto_group: true } } }
+        return {
+          data: {
+            data: { default_use_auto_group: true, cny_billing_only: cnyOnly },
+          },
+        }
       case '/api/user/models':
         return { data: { success: true, data: [] } }
       case '/api/user/self/groups':
@@ -86,14 +93,14 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
   }
 }
 
-async function renderCreateDrawer(): Promise<void> {
+async function renderCreateDrawer(cnyOnly = false): Promise<void> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   const freshAt = Date.now() + 60_000
   queryClient.setQueryData(
     ['status'],
-    { default_use_auto_group: true },
+    { default_use_auto_group: true, cny_billing_only: cnyOnly },
     { updatedAt: freshAt }
   )
   queryClient.setQueryData(
@@ -423,4 +430,32 @@ describe('API keys mutate drawer user quota query switch', () => {
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.allow_user_quota_query).toBe(false)
   })
+})
+
+test('人民币模式保留八位小数并拒绝九位小数', async () => {
+  const created: Array<Record<string, unknown>> = []
+  installApiFixtures(created, true)
+  await renderCreateDrawer(true)
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), {
+    target: { value: 'CNY media' },
+  })
+  fireEvent.click(screen.getByRole('switch', { name: 'Unlimited Quota' }))
+  const quota = screen.getByRole('textbox', { name: 'Quota (CNY)' })
+  fireEvent.change(quota, { target: { value: '0.123456789' } })
+  fireEvent.click(findButton('Save changes', true))
+  expect(
+    await screen.findByText(
+      'Enter a valid CNY amount with up to 8 decimal places'
+    )
+  ).toBeVisible()
+  expect(created).toHaveLength(0)
+
+  fireEvent.change(quota, { target: { value: '0.12345678' } })
+  fireEvent.click(findButton('Save changes', true))
+  await waitFor(() =>
+    expect(created).toEqual([
+      expect.objectContaining({ remaining_cny: '0.12345678', remain_quota: 0 }),
+    ])
+  )
 })

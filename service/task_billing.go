@@ -438,6 +438,38 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	return true
 }
 
+// CNYTaskFinalAmount 以冻结单价结算成功任务，失败任务全额退回预扣。
+func CNYTaskFinalAmount(ctx context.Context, price *model.CNYTaskPrice, status model.TaskStatus, facts map[string]any) billingexpr.CNYAmount {
+	if status == model.TaskStatusFailure {
+		return 0
+	}
+	if len(facts) == 0 {
+		return price.Estimate
+	}
+	amount, err := price.Amount(facts)
+	if err != nil {
+		logger.LogWarn(ctx, common.LogText("CNY task usage could not be settled; retaining estimated charge: %v", err))
+		return price.Estimate
+	}
+	return amount
+}
+
+// LogCNYTaskConsumption 将任务最终扣款写入消费日志，预扣不计入消费汇总。
+func LogCNYTaskConsumption(task *model.Task, amount billingexpr.CNYAmount) {
+	if task.Status == model.TaskStatusFailure {
+		return
+	}
+	other := taskBillingOther(task)
+	other.SetPublic("billing_currency", "CNY")
+	other.SetPublic("billing_amount", amount.String())
+	other.SetPublic("billing_source", task.PrivateData.CNYPrice.Source)
+	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
+		UserId: task.UserId, LogType: model.LogTypeConsume, ModelName: taskModelName(task),
+		ChannelId: task.ChannelId, TokenId: task.PrivateData.TokenId, Group: task.Group,
+		Other: other, NodeName: task.PrivateData.NodeName,
+	})
+}
+
 // EvaluateTaskCompletionUsage evaluates actual facts against the frozen task
 // expression. It neither mutates the snapshot nor moves funds: synchronous
 // submission and polling have different persistence and settlement barriers.

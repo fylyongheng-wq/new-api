@@ -57,6 +57,14 @@ describe('log cost display', () => {
     localStorage.clear()
   })
 
+  test('uses the recorded CNY amount at all eight decimal places', () => {
+    renderCost({
+      quota: 0,
+      other: { billing_currency: 'CNY', billing_amount: '90071992.54740993' },
+    })
+    expect(screen.getByText('¥90071992.54740993')).toBeVisible()
+  })
+
   test.each([
     { consumed: 12500, expected: '$0.025' },
     { consumed: 0, expected: '$0' },
@@ -115,7 +123,9 @@ describe('log cost display', () => {
 
     expect(screen.getByText('$0.025')).toBeVisible()
     expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
-    expect(screen.queryByRole('img', { name: 'Wallet' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('img', { name: 'Wallet' })
+    ).not.toBeInTheDocument()
   })
 
   test('keeps legacy cost visible without inventing a funding source', () => {

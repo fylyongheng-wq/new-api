@@ -188,8 +188,12 @@ type RelayInfo struct {
 	// Auto-group retries refresh its group-dependent fields before each attempt
 	// and again before settlement. Non-nil only when billing mode is "tiered_expr".
 	TieredBillingSnapshot *billingexpr.BillingSnapshot
-	BillingRequestInput   *billingexpr.RequestInput
-	BillingImageCount     *int
+	// CNYBilling 保存人民币文本请求的计费会话和已预扣的计费分组。
+	CNYBilling          CNYRequestBillingSession
+	CNYBillingGroup     string
+	CNYTaskReserved     bool
+	BillingRequestInput *billingexpr.RequestInput
+	BillingImageCount   *int
 	// ImageRequestCount is the effective quantity sent on the current attempt;
 	// ImageQuotaBeforeGroup is the frozen legacy estimate before request ratios.
 	ImageRequestCount     int
@@ -259,7 +263,7 @@ func (info *RelayInfo) UpdateImageCount(count int64) {
 	if info.PriceData.UsePrice {
 		info.PriceData.AddOtherRatio("n", float64(count))
 	}
-	if info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.EstimatedImageCount != nil {
+	if info.CNYBilling != nil || (info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.EstimatedImageCount != nil) {
 		n := int(count)
 		info.BillingImageCount = &n
 	}

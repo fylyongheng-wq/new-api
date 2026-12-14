@@ -221,15 +221,24 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 	return tokens, total, nil
 }
 
-func ValidateUserToken(key string) (token *Token, err error) {
+func ValidateUserToken(key string) (*Token, error) {
+	return validateUserToken(key, false)
+}
+
+// ValidateUserTokenForTaskRead 保留身份校验，并允许人民币令牌查阅已受理的任务。
+func ValidateUserTokenForTaskRead(key string) (*Token, error) {
+	return validateUserToken(key, true)
+}
+
+// validateUserToken 根据请求用途判断是否需要人民币限额。
+func validateUserToken(key string, taskRead bool) (token *Token, err error) {
 	if key == "" {
 		return nil, ErrTokenNotProvided
 	}
 	token, err = GetTokenByKey(key, false)
 	if err == nil {
-		if token.Status == common.TokenStatusExhausted ||
-			token.Status == common.TokenStatusExpired ||
-			token.Status != common.TokenStatusEnabled {
+		cnyOnly := common.CNYBillingOnly()
+		if token.Status != common.TokenStatusEnabled && !(cnyOnly && token.Status == common.TokenStatusExhausted) {
 			return token, ErrTokenInvalid
 		}
 		if token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp() {
@@ -241,6 +250,19 @@ func ValidateUserToken(key string) (token *Token, err error) {
 				}
 			}
 			return token, ErrTokenInvalid
+		}
+		if cnyOnly {
+			if !taskRead && !token.UnlimitedQuota {
+				var budget CNYTokenBudget
+				err := DB.Where("token_id = ? AND user_id = ?", token.Id, token.UserId).Take(&budget).Error
+				if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && budget.Remaining <= 0) {
+					return token, ErrTokenInvalid
+				}
+				if err != nil {
+					return token, fmt.Errorf("%w: %v", ErrDatabase, err)
+				}
+			}
+			return token, nil
 		}
 		if !token.UnlimitedQuota && token.RemainQuota <= 0 {
 			if !common.RedisEnabled {
@@ -291,7 +313,7 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		// Don't return error - fall through to DB
 	}
 	token = &Token{}
-	if err = DB.Where(commonKeyCol+" = ?", key).First(token).Error; err != nil {
+	if err = DB.Where(map[string]any{"key": key}).First(token).Error; err != nil {
 		return nil, err
 	}
 	if common.RedisEnabled {
@@ -312,11 +334,16 @@ func (token *Token) Insert() error {
 
 // Update Make sure your token's fields is completed, because this will update non-zero values
 func (token *Token) Update() (err error) {
+	return token.update(DB)
+}
+
+// update 在调用方指定的数据库或事务中保存令牌字段。
+func (token *Token) update(db *gorm.DB) error {
 	// 写库前失效缓存并设置 fence，防止并发读者把过期快照重新写回缓存。
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache before update: %s", cacheErr.Error()))
 	}
-	return DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
+	return db.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
 		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "auto_groups",
 		"allow_user_quota_query").Updates(token).Error
 }

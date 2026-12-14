@@ -195,6 +195,29 @@ describe('time range expression parsing', () => {
 })
 
 describe('time range round-trip stability', () => {
+  test('keeps time ranges and guarded comparisons intact inside an OR group', () => {
+    const expression =
+      '((hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12) || (param("n") != nil && param("n") > 1) ? 0.5 : 1)'
+    const groups = tryParseRequestRuleExpr(expression)
+    expect(groups?.[0].match).toBe('any')
+    expect(groups?.[0].conditions).toHaveLength(2)
+    expect(buildRequestRuleExpr(groups ?? [])).toBe(expression)
+  })
+
+  test('preserves disjunctions between time bounds that are not an overnight range', () => {
+    const expression = '(hour("UTC") >= 9 || hour("UTC") < 12 ? 2 : 1)'
+    const groups = tryParseRequestRuleExpr(expression)
+    expect(groups?.[0].match).toBe('any')
+    expect(groups?.[0].conditions).toHaveLength(2)
+    expect(buildRequestRuleExpr(groups ?? [])).toBe(expression)
+  })
+
+  test('keeps arbitrary nested conjunctions in expression mode', () => {
+    const expression =
+      '(weekday("UTC") == 6 || (hour("UTC") >= 18 && param("speed") == "fast") ? 0.5 : 1)'
+    expect(tryParseRequestRuleExpr(expression)).toBeNull()
+  })
+
   test('build → parse → build yields the identical mixed-group expression', () => {
     const groups: RequestRuleGroup[] = [
       {

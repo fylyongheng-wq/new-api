@@ -496,6 +496,19 @@ func EpayNotify(c *gin.Context) {
 		// 数据库行锁 + 事务内状态校验保证（多实例部署下同样安全）。
 		LockOrder(verifyInfo.ServiceTradeNo)
 		defer UnlockOrder(verifyInfo.ServiceTradeNo)
+		if strings.HasPrefix(verifyInfo.ServiceTradeNo, cnyEpayTradePrefix) {
+			paid, err := parseCNYEpayAmount(params["money"])
+			if err == nil {
+				err = model.CreditCNYTopUp(model.DB.WithContext(c.Request.Context()), verifyInfo.ServiceTradeNo, verifyInfo.Type, paid)
+			}
+			if err != nil {
+				logger.LogError(c.Request.Context(), common.LogText("Epay top-up processing failed trade_no=%s client_ip=%s error=%q", verifyInfo.ServiceTradeNo, c.ClientIP(), err.Error()))
+				_, _ = c.Writer.Write([]byte("fail"))
+				return
+			}
+			_, _ = c.Writer.Write([]byte("success"))
+			return
+		}
 		alreadyDone, err := model.RechargeEpay(verifyInfo.ServiceTradeNo, verifyInfo.Type, c.ClientIP())
 		if err != nil {
 			switch {

@@ -524,6 +524,11 @@ export function formatQuotaWithCurrency(
   return formatCurrencyFromUSD(amountUSD, options)
 }
 
+// 保留人民币账本返回的金额字符串，避免通过 Number 丢失末位金额。
+export function formatRecordedCNYAmount(amount: string): string {
+  return `¥${amount}`
+}
+
 /**
  * Get the current currency label for UI display.
  *

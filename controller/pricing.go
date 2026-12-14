@@ -60,7 +60,12 @@ func GetPricing(c *gin.Context) {
 		"usable_group":       usableGroup,
 		"supported_endpoint": model.GetSupportedEndpointMap(),
 		"auto_groups":        service.GetUserAutoGroup(userGroup),
-		"pricing_version":    "a42d372ccf0b5dd13ecf71203521f9d2",
+		"cny_prices": gin.H{
+			"chat":  model.GetCNYPricesCopy(model.CNYChatPricesOption),
+			"image": model.GetCNYPricesCopy(model.CNYImagePricesOption),
+			"task":  model.GetCNYPricesCopy(model.CNYTaskPricesOption),
+		},
+		"pricing_version": "a42d372ccf0b5dd13ecf71203521f9d2",
 	})
 }
 

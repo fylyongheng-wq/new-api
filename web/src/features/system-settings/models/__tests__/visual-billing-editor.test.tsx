@@ -34,6 +34,93 @@ const expression =
 const chainedExpression =
   'len <= 32000 && c <= 200 ? tier("discount", p * 0.8 + c * 2 + cr * 0.16 + cc * 0.17) : len <= 32000 ? tier("short", p * 0.8 + c * 8 + cr * 0.16 + cc * 0.17) : len <= 128000 ? tier("mid", p * 1.2 + c * 16 + cr * 0.16 + cc * 0.17) : tier("long", p * 2.4 + c * 24 + cr * 0.16 + cc * 0.17)'
 
+test('edits the existing DeepSeek schedule visually at minute precision', () => {
+  const billingExpr = 'tier("base", p * 2 + c * 8 + cr * 0.04)'
+  const clock = '(hour("Asia/Shanghai") * 60 + minute("Asia/Shanghai"))'
+  const rules = `((weekday("Asia/Shanghai") == 0 || weekday("Asia/Shanghai") == 6 || ${clock} <= 540 || (${clock} >= 721 && ${clock} <= 840) || ${clock} >= 1081) ? 0.5 : 1)`
+  const onRequestRuleExprChange = vi.fn()
+  render(
+    <TieredPricingEditor
+      billingExpr={billingExpr}
+      requestRuleExpr={rules}
+      onBillingExprChange={vi.fn()}
+      onRequestRuleExprChange={onRequestRuleExprChange}
+    />
+  )
+  expect(
+    screen.getByRole('combobox', { name: 'Condition group' })
+  ).toHaveTextContent('Any condition')
+  for (const time of ['09:00', '12:01', '14:00', '18:01']) {
+    expect(screen.getByDisplayValue(time)).toBeInTheDocument()
+  }
+  expect(onRequestRuleExprChange).not.toHaveBeenCalled()
+
+  const evening = screen.getByDisplayValue('18:01')
+  fireEvent.change(evening, { target: { value: '' } })
+  expect(onRequestRuleExprChange).not.toHaveBeenCalled()
+
+  fireEvent.change(evening, {
+    target: { value: '18:02' },
+  })
+  const combined = combineBillingExpr(
+    billingExpr,
+    onRequestRuleExprChange.mock.lastCall?.[0] ?? ''
+  )
+  for (const [time, cost] of [
+    ['2026-12-11T12:00:00+08:00', 200],
+    ['2026-12-11T12:01:00+08:00', 100],
+    ['2026-12-11T14:00:00+08:00', 100],
+    ['2026-12-11T14:01:00+08:00', 200],
+    ['2026-12-11T18:01:00+08:00', 200],
+    ['2026-12-11T18:02:00+08:00', 100],
+    ['2026-12-12T10:00:00+08:00', 100],
+  ] as const) {
+    expect(
+      evaluateBillingExpression(combined, {
+        now: new Date(time),
+        tokens: { p: 100, c: 0, cr: 0 },
+      })
+    ).toMatchObject({ status: 'success', cost })
+  }
+})
+
+test('switching a request rule to any condition applies its discount once', async () => {
+  const billingExpr = 'tier("base", p * 2)'
+  const onRequestRuleExprChange = vi.fn()
+  render(
+    <TieredPricingEditor
+      billingExpr={billingExpr}
+      requestRuleExpr='(weekday("Asia/Shanghai") == 6 && hour("Asia/Shanghai") >= 18 ? 0.5 : 1)'
+      onBillingExprChange={vi.fn()}
+      onRequestRuleExprChange={onRequestRuleExprChange}
+    />
+  )
+
+  const user = userEvent.setup()
+  const group = screen.getByRole('combobox', { name: 'Condition group' })
+  expect(group).toHaveTextContent('All conditions')
+  await user.click(group)
+  await user.click(screen.getByRole('option', { name: 'Any condition' }))
+
+  const combined = combineBillingExpr(
+    billingExpr,
+    onRequestRuleExprChange.mock.lastCall?.[0] ?? ''
+  )
+  for (const [time, cost] of [
+    ['2026-12-11T12:00:00+08:00', 200],
+    ['2026-12-11T18:00:00+08:00', 100],
+    ['2026-12-12T12:00:00+08:00', 100],
+    ['2026-12-12T18:00:00+08:00', 100],
+  ] as const) {
+    expect(
+      evaluateBillingExpression(combined, {
+        now: new Date(time),
+        tokens: { p: 100 },
+      })
+    ).toMatchObject({ status: 'success', cost })
+  }
+})
+
 test.each([
   [
     'gpt-6-sol',

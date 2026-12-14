@@ -560,6 +560,31 @@ This enables future evolution without breaking existing expressions.
 
 ---
 
+## 人民币账本
+
+人民币计费表达式的单价以人民币录入。普通表达式按每百万 Token 计价，按次和任务金额以人民币元为单位。金额运算保留十进制字面量的精度，入账时舍入到一亿分之一元。
+
+| 表 | 记录内容 |
+|---|---|
+| `cny_wallets` | 用户当前人民币余额 |
+| `cny_wallet_charges` | 请求的预扣、结算金额和资金来源，同一钱包内的请求编号唯一 |
+| `cny_top_ups` | 人民币充值单、支付方式和到账状态 |
+| `cny_subscription_plans` | 套餐人民币价格、账期预算和有效期 |
+| `cny_subscriptions` | 已购套餐和迁入权益的人民币条款，`reset_anchor` 保留迁入的自定义账期起点 |
+| `cny_subscription_windows` | 各订阅账期的用量，结算回写预扣所在的账期 |
+| `cny_token_budgets` | API 令牌可使用的人民币限额 |
+| `cny_wallet_migrations` | 已迁移的原始余额快照与人民币入账额，每个用户至多一条 |
+
+人民币消费日志用 `billing_currency` 和 `billing_amount` 记录实际金额。按筛选条件汇总时，人民币金额以十进制相加。
+
+离线迁移由 `go run ./cmd/cny-wallet-migrate preview plan.json` 生成账户余额、有限额令牌和有效订阅的权益快照。命令读取 `CNY_MIGRATION_SQL_DSN`。核对计划、停止旧账本写入并结束在途结算后，使用同一目标库运行 `go run ./cmd/cny-wallet-migrate apply plan.json`。新导入时逐项复核快照，发现变化则整批回滚。重复导入保留人民币余额、令牌限额及当前账期已发生的消费。订阅迁入按期保留原预算、已用金额、到期时间和重置周期，导入本身不扣款。旧数据继续保留。
+
+`billing_setting.cny_wallet_enabled` 控制人民币钱包入口。`billing_setting.cny_billing_only` 切换令牌限额校验，文本、同步图片和异步任务在此模式下要求人民币价格。设置值为 JSON 对象，键为请求模型名，值为表达式：
+
+- `billing_setting.cny_chat_prices` 用于纯文本 Chat Completions。
+- `billing_setting.cny_image_prices` 用于同步图片生成和编辑。
+- `billing_setting.cny_task_prices` 用于任务提交，例如 `{"example-image":"u('image_count') * 0.10","example-video":"u('seconds') * 0.50"}`。用量键取自对应任务插件的 schema，未配置用量的适配器可使用按次固定金额。人民币任务只记录实际结算金额，预扣在失败或超时时退回。
+
 ## File Map
 
 | Layer | Files |

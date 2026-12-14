@@ -83,6 +83,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/user/aff":                            accessTokenScopeRule("wallet:read"),
 	"GET /api/user/topup/info":                     accessTokenScopeRule("wallet:read"),
 	"GET /api/user/topup/self":                     accessTokenScopeRule("wallet:read"),
+	"GET /api/user/cny/wallet":                     accessTokenScopeRule("wallet:read"),
+	"POST /api/user/cny/pay":                       accessTokenScopeRule("wallet:write"),
 	"POST /api/user/topup":                         accessTokenScopeRule("wallet:write"),
 	"POST /api/user/pay":                           accessTokenScopeRule("wallet:write"),
 	"POST /api/user/amount":                        accessTokenScopeRule("wallet:read"),
@@ -124,6 +126,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/api-router.go: /api/subscription
 	"GET /api/subscription/plans":                                    accessTokenScopeRule("wallet:read"),
+	"GET /api/subscription/cny/plans":                                accessTokenScopeRule("wallet:read"),
+	"POST /api/subscription/cny/balance/pay":                         accessTokenScopeRule("wallet:write"),
 	"GET /api/subscription/self":                                     accessTokenScopeRule("wallet:read"),
 	"PUT /api/subscription/self/preference":                          accessTokenScopeRule("wallet:write"),
 	"POST /api/subscription/balance/pay":                             accessTokenScopeRule("wallet:write"),
@@ -135,6 +139,10 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/subscription/admin/plans":                             accessTokenScopeRule("billing:write"),
 	"PUT /api/subscription/admin/plans/:id":                          accessTokenScopeRule("billing:write"),
 	"PATCH /api/subscription/admin/plans/:id":                        accessTokenScopeRule("billing:write"),
+	"GET /api/subscription/admin/cny/plans":                          accessTokenScopeRule("billing:read"),
+	"POST /api/subscription/admin/cny/plans":                         accessTokenScopeRule("billing:write"),
+	"PUT /api/subscription/admin/cny/plans/:id":                      accessTokenScopeRule("billing:write"),
+	"DELETE /api/subscription/admin/cny/plans/:id":                   accessTokenScopeRule("billing:write"),
 	"POST /api/subscription/admin/bind":                              accessTokenScopeRule("billing:write"),
 	"POST /api/subscription/admin/plans/:id/subscriptions/reset":     accessTokenScopeRule("billing:write"),
 	"GET /api/subscription/admin/users/:id/subscriptions":            accessTokenScopeRule("billing:read"),

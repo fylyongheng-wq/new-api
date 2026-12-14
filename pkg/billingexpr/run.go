@@ -55,6 +55,23 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 		BillingUnit:  BillingUnitToken,
 		RequestRules: append([]RequestRuleTrace(nil), requestRules...),
 	}
+	env, err := billingProgramEnv(usedVars, params, request, &trace)
+	if err != nil {
+		return 0, trace, err
+	}
+	out, err := expr.Run(prog, env)
+	if err != nil {
+		return 0, trace, fmt.Errorf("expr run error: %w", err)
+	}
+	f, ok := out.(float64)
+	if !ok {
+		return 0, trace, fmt.Errorf("expr result is %T, want float64", out)
+	}
+	return f, trace, nil
+}
+
+// billingProgramEnv 为两种币种提供相同的用量和请求条件。
+func billingProgramEnv(usedVars map[string]bool, params TokenParams, request RequestInput, trace *TraceResult) (map[string]any, error) {
 	headers := normalizeHeaders(request.Headers)
 	imageCount := 1
 	if usedVars["image_count"] {
@@ -62,7 +79,7 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 			imageCount = *request.ImageCount
 		}
 		if imageCount < 1 || imageCount > dto.MaxImageN {
-			return 0, trace, fmt.Errorf("image_count must be between 1 and %d", dto.MaxImageN)
+			return nil, fmt.Errorf("image_count must be between 1 and %d", dto.MaxImageN)
 		}
 		trace.ImageCount = &imageCount
 	}
@@ -147,15 +164,7 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 		"floor":   math.Floor,
 	}
 
-	out, err := expr.Run(prog, env)
-	if err != nil {
-		return 0, trace, fmt.Errorf("expr run error: %w", err)
-	}
-	f, ok := out.(float64)
-	if !ok {
-		return 0, trace, fmt.Errorf("expr result is %T, want float64", out)
-	}
-	return f, trace, nil
+	return env, nil
 }
 
 func timeInZone(tz string) time.Time {

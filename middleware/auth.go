@@ -532,6 +532,16 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 }
 
 func TokenAuth() func(c *gin.Context) {
+	return tokenAuth(model.ValidateUserToken)
+}
+
+// TokenAuthTaskRead 以正常令牌身份校验访问任务状态和结果。
+func TokenAuthTaskRead() func(c *gin.Context) {
+	return tokenAuth(model.ValidateUserTokenForTaskRead)
+}
+
+// tokenAuth 统一处理令牌凭据、账户状态、IP 和分组校验。
+func tokenAuth(validate func(string) (*model.Token, error)) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		// 先检测是否为ws
 		applyWebSocketSubprotocolAuthorization(c.Request.Header)
@@ -575,7 +585,7 @@ func TokenAuth() func(c *gin.Context) {
 			parts = strings.Split(key, "-")
 			key = parts[0]
 		}
-		token, err := model.ValidateUserToken(key)
+		token, err := validate(key)
 		if token != nil {
 			id := c.GetInt("id")
 			if id == 0 {

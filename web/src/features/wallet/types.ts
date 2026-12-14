@@ -38,6 +38,39 @@ export type AmountResponse = ApiResponse<string>
 export type PaymentResponse = ApiResponse<Record<string, unknown>> & {
   url?: string
 }
+
+export interface CNYTopUpRecord {
+  trade_no: string
+  amount: string
+  status: TopupStatus
+  payment_method: string
+  created_at: number
+  completed_at: number
+}
+
+export interface CNYWalletData {
+  currency: 'CNY'
+  balance: string
+  topups: {
+    page: number
+    page_size: number
+    total: number
+    items: CNYTopUpRecord[]
+  }
+  enable_online_topup: boolean
+  pay_methods: PaymentMethod[]
+  min_topup: string
+}
+
+export interface CNYSubscriptionPlanData {
+  id: number
+  title: string
+  price: string
+  budget: string
+  duration_unit: 'year' | 'month' | 'day' | 'hour' | 'custom'
+  duration_value: number
+  custom_seconds: number
+}
 export type StripePaymentResponse = ApiResponse<{ pay_link: string }>
 export type AffiliateCodeResponse = ApiResponse<string>
 export type AffiliateTransferResponse = ApiResponse

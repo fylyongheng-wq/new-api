@@ -14,9 +14,11 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
+	jspluginadaptor "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
@@ -689,4 +691,152 @@ func TestExecuteTaskSubmissionRefundsWhenFinalReserveFails(t *testing.T) {
 	assert.Equal(t, []string{"reserve", "refund"}, events)
 	assert.Equal(t, 1, billing.refunds)
 	assert.False(t, c.Writer.Written())
+}
+
+// TestCNYTaskAndTokenPostgres 通过 HTTP、任务插件和 PostgreSQL 验证人民币令牌与媒体计费。
+func TestCNYTaskAndTokenPostgres(t *testing.T) {
+	dsn := os.Getenv("NEW_API_CNY_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("PostgreSQL DSN is required")
+	}
+	t.Setenv("TEST_TASK_DB_DIALECT", string(common.DatabaseTypePostgreSQL))
+	t.Setenv("TEST_POSTGRES_DSN", dsn)
+	db, dialect := openTaskDialectDatabase(t, &model.User{}, &model.Token{}, &model.Channel{}, &model.Task{}, &model.Log{},
+		&model.CNYWallet{}, &model.CNYWalletCharge{}, &model.CNYTokenBudget{}, &model.CNYSubscription{}, &model.CNYSubscriptionWindow{})
+	oldDB, oldLogDB := model.DB, model.LOG_DB
+	oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()
+	oldRedis, oldMemory, oldConsume, oldExport := common.RedisEnabled, common.MemoryCacheEnabled, common.LogConsumeEnabled, common.DataExportEnabled
+	oldOptions := common.OptionMap
+	oldFactory := service.GetTaskAdaptorFunc
+	model.DB, model.LOG_DB = db, db
+	common.SetDatabaseTypes(dialect, dialect)
+	common.RedisEnabled, common.MemoryCacheEnabled, common.LogConsumeEnabled, common.DataExportEnabled = false, false, true, false
+	common.OptionMap = map[string]string{
+		"billing_setting.cny_billing_only": "true",
+		"billing_setting.cny_task_prices":  `{"fixture-image":"u('image_count') * 0.02000001","fixture-video":"u('seconds') * 0.10000001"}`,
+	}
+	service.InitHttpClient()
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = oldDB, oldLogDB
+		common.SetDatabaseTypes(oldMain, oldLog)
+		common.RedisEnabled, common.MemoryCacheEnabled, common.LogConsumeEnabled, common.DataExportEnabled = oldRedis, oldMemory, oldConsume, oldExport
+		common.OptionMap = oldOptions
+		service.GetTaskAdaptorFunc = oldFactory
+	})
+
+	user := model.User{Username: "cny_media", Group: "default", Quota: 0, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, db.Create(&model.CNYWallet{UserID: user.Id, Balance: 300_000_000}).Error)
+	router := gin.New()
+	router.POST("/token", func(c *gin.Context) { c.Set("id", user.Id); AddToken(c) })
+	router.PUT("/token", func(c *gin.Context) { c.Set("id", user.Id); UpdateToken(c) })
+	router.GET("/token/:id", func(c *gin.Context) { c.Set("id", user.Id); GetToken(c) })
+	router.GET("/authenticated", middleware.TokenAuth(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.GET("/task-read", middleware.TokenAuthTaskRead(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	// 调用实际令牌 API，并记录 HTTP 状态和响应。
+	request := func(method, path, body, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer sk-"+key)
+		}
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		return out
+	}
+	require.Contains(t, request(http.MethodPost, "/token", `{"name":"media","expired_time":-1,"remaining_cny":"1.000000001"}`, "").Body.String(), `"success":false`)
+	require.Contains(t, request(http.MethodPost, "/token", `{"name":"media","expired_time":-1,"remaining_cny":"2.12345678"}`, "").Body.String(), `"success":true`)
+	var token model.Token
+	require.NoError(t, db.Where("user_id = ?", user.Id).Take(&token).Error)
+	tokenPath := fmt.Sprintf("/token/%d", token.Id)
+	assert.Contains(t, request(http.MethodGet, tokenPath, "", "").Body.String(), `"remaining_cny":"2.12345678"`)
+	require.NoError(t, db.Model(&token).Updates(map[string]any{"remain_quota": 0, "status": common.TokenStatusExhausted}).Error)
+	assert.Equal(t, http.StatusNoContent, request(http.MethodGet, "/authenticated", "", token.Key).Code)
+	require.NoError(t, db.Model(&model.CNYTokenBudget{}).Where("token_id = ?", token.Id).UpdateColumn("remaining", 0).Error)
+	assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "/authenticated", "", token.Key).Code)
+	assert.Equal(t, http.StatusNoContent, request(http.MethodGet, "/task-read", "", token.Key).Code)
+	require.NoError(t, db.Model(&model.CNYTokenBudget{}).Where("token_id = ?", token.Id).UpdateColumn("remaining", 212345678).Error)
+	require.NoError(t, db.Model(&token).UpdateColumn("status", common.TokenStatusDisabled).Error)
+	assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "/authenticated", "", token.Key).Code)
+	require.NoError(t, db.Model(&token).Updates(map[string]any{"status": common.TokenStatusEnabled, "expired_time": common.GetTimestamp() - 1}).Error)
+	assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "/authenticated", "", token.Key).Code)
+	assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "/task-read", "", token.Key).Code)
+	require.Contains(t, request(http.MethodPut, "/token", fmt.Sprintf(`{"id":%d,"name":"media","expired_time":-1,"remaining_cny":"2.00000000"}`, token.Id), "").Body.String(), `"success":true`)
+	require.NoError(t, db.Model(&token).UpdateColumn("status", common.TokenStatusEnabled).Error)
+
+	plugin, err := pluginruntime.CompilePlugin(`
+export const meta={apiVersion:1,key:"cny-media-fixture",name:"CNY fixture",version:"1.0.0",author:{name:"Test"},models:["fixture-image","fixture-video"],fetchMode:"per_task",usageSchema:{
+  image_count:{type:"number",unit:"count",description:{en:"Image generation unit price",zh:"图片生成单价"}},
+  seconds:{type:"number",unit:"second",description:{en:"Video generation unit price",zh:"视频生成单价"}}
+}};
+export function buildSubmitRequest(ctx){return {url:ctx.baseUrl+"/submit",body:ctx.requestBody};}
+export function parseSubmitResponse(ctx,resp){return {taskId:resp.body.id,taskData:resp.body};}
+export function extractUsage(){return {image_count:2,seconds:3};}
+export function buildQueryRequest(ctx){return {method:"GET",url:ctx.baseUrl+"/poll/"+ctx.taskId};}
+export function parseTaskResult(ctx,body){return {status:body.status,reason:body.reason};}
+export function extractUsageOnComplete(ctx,result,body){return body.usage;}
+`, pluginruntime.Options{})
+	require.NoError(t, err)
+	service.GetTaskAdaptorFunc = func(constant.TaskPlatform) service.TaskPollingAdaptor { return jspluginadaptor.New(plugin) }
+
+	for _, tc := range []struct {
+		model, status, result, reserved, balance string
+	}{
+		{"fixture-image", "SUCCESS", `{"status":"SUCCESS","usage":{"image_count":1}}`, "1.95999998", "1.97999999"},
+		{"fixture-video", "SUCCESS", `{"status":"SUCCESS","usage":{"seconds":5}}`, "1.67999996", "1.47999994"},
+		{"fixture-video", "FAILURE", `{"status":"FAILURE","reason":"failed"}`, "1.17999991", "1.47999994"},
+	} {
+		t.Run(tc.model+tc.status, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/submit":
+					_, _ = fmt.Fprint(w, `{"id":"provider-job"}`)
+				case "/poll/provider-job":
+					_, _ = fmt.Fprint(w, tc.result)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer upstream.Close()
+			ch := model.Channel{Name: "media fixture", Type: constant.ChannelTypeTaskPlugin, BaseURL: &upstream.URL, Key: "fixture"}
+			require.NoError(t, db.Create(&ch).Error)
+			c := taskSubmissionTestContext()
+			c.Set("group", "default")
+			c.Set("username", user.Username)
+			c.Set("task_request", map[string]any{"model": tc.model})
+			c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Plugin: plugin})
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, tc.model)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelId, ch.Id)
+			common.SetContextKey(c, constant.ContextKeyChannelType, ch.Type)
+			info := taskSubmissionRelayInfo(nil)
+			info.UserId, info.TokenId, info.OriginModelName, info.UserGroup = user.Id, token.Id, tc.model, "default"
+			info.UserSetting.BillingPreference = "wallet_only"
+			info.PublicTaskID = model.GenerateTaskID()
+			info.RequestId, info.LockedChannel = info.PublicTaskID, &ch
+			outcome, taskErr := executeTaskSubmission(c, info)
+			require.Nil(t, taskErr)
+			require.NotNil(t, outcome)
+			assert.Contains(t, request(http.MethodGet, tokenPath, "", "").Body.String(), tc.reserved)
+			var task model.Task
+			require.NoError(t, db.Where("task_id = ?", info.PublicTaskID).Take(&task).Error)
+			require.NotNil(t, task.PrivateData.CNYPrice)
+			for range 2 {
+				stale := task
+				service.DispatchPlatformUpdate(context.Background(), task.Platform, map[int][]string{ch.Id: {"provider-job"}}, map[string]*model.Task{"provider-job": &stale})
+			}
+			require.NoError(t, db.Take(&task, task.ID).Error)
+			assert.Equal(t, model.TaskStatus(tc.status), task.Status)
+			assert.Contains(t, request(http.MethodGet, tokenPath, "", "").Body.String(), tc.balance)
+		})
+	}
+	var logs []model.Log
+	require.NoError(t, db.Where("user_id = ? AND type = ?", user.Id, model.LogTypeConsume).Order("id").Find(&logs).Error)
+	require.Len(t, logs, 2)
+	assert.Contains(t, logs[0].Other, `"billing_amount":"0.02000001"`)
+	assert.Contains(t, logs[1].Other, `"billing_amount":"0.50000005"`)
+	require.NoError(t, db.Take(&user, user.Id).Error)
+	assert.Zero(t, user.Quota)
+	assert.Zero(t, user.UsedQuota)
 }

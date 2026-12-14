@@ -25,6 +25,7 @@ import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
+import { CNYWallet } from './components/cny-wallet'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
 import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
 import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
@@ -60,6 +61,15 @@ interface WalletProps {
 }
 
 export function Wallet(props: WalletProps) {
+  const { status } = useStatus()
+  return status?.cny_wallet_enabled ? (
+    <CNYWallet />
+  ) : (
+    <LegacyWallet {...props} />
+  )
+}
+
+function LegacyWallet(props: WalletProps) {
   const { t } = useTranslation()
   const [user, setUser] = useState<UserWalletData | null>(null)
   const [userLoading, setUserLoading] = useState(true)

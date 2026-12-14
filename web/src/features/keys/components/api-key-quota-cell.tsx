@@ -21,7 +21,11 @@ import { useTranslation } from 'react-i18next'
 import { QuotaDetailsPopover } from '@/components/quota-details-popover'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
+import {
+  formatQuotaWithCurrency,
+  formatRecordedCNYAmount,
+  getCurrencyDisplay,
+} from '@/lib/currency'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -37,6 +41,15 @@ type ApiKeyQuotaCellProps = {
 export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
+  if (props.apiKey.billing_currency === 'CNY') {
+    let balance = t('Not configured')
+    if (props.apiKey.unlimited_quota) {
+      balance = t('Unlimited')
+    } else if (props.apiKey.remaining_cny !== undefined) {
+      balance = formatRecordedCNYAmount(props.apiKey.remaining_cny)
+    }
+    return <span className='min-w-0 truncate tabular-nums'>{balance}</span>
+  }
   const { meta: currency } = getCurrencyDisplay()
   const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
   const used = props.apiKey.used_quota

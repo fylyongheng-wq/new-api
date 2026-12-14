@@ -89,6 +89,7 @@ import {
   logTokenName,
   renderAuditContent,
   renderLogContent,
+  formatUsageLogCost,
 } from '../../lib/format'
 import { buildQuotaAuditOperation } from '../../lib/quota-audit-operation'
 import {
@@ -182,6 +183,32 @@ function BillingBreakdown(props: {
 }) {
   const { t } = useTranslation()
   const { log, other, isAdmin } = props
+  if (other.billing_currency === 'CNY') {
+    const matched = Array.isArray(other.request_rules)
+      ? other.request_rules
+          .filter((rule) => rule.matched)
+          .map((rule) => formatRatio(rule.multiplier))
+      : []
+    return (
+      <DetailSection label={t('Billing Details')}>
+        <DetailRow label={t('Currency')} value={t('CNY')} />
+        {other.matched_tier && (
+          <DetailRow label={t('Matched Tier')} value={other.matched_tier} />
+        )}
+        {matched.length > 0 && (
+          <DetailRow
+            label={t('Multiplier')}
+            value={`${matched.join(' × ')}×`}
+          />
+        )}
+        <DetailRow
+          label={t('Total Cost')}
+          value={formatUsageLogCost(log.quota, other)}
+          mono
+        />
+      </DetailSection>
+    )
+  }
   const isPerCall = isPerCallBilling(other.model_price)
   const isClaude = other.claude === true
   // OpenAI 12-hour cache writes have their own price, listed like Claude's.

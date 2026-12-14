@@ -212,7 +212,7 @@ export const MATCH_EXISTS = 'exists'
 export const MATCH_RANGE = 'range'
 
 export const TIME_FUNCS = ['hour', 'minute', 'weekday', 'month', 'day'] as const
-export type TimeFunc = (typeof TIME_FUNCS)[number]
+export type TimeFunc = (typeof TIME_FUNCS)[number] | 'clock'
 
 export const COMMON_TIMEZONES: { value: string; label: string }[] = [
   { value: 'Asia/Shanghai', label: 'UTC+8 Shanghai (Asia/Shanghai)' },
@@ -254,6 +254,7 @@ export type RequestCondition = TimeCondition | ParamHeaderCondition
 
 export type RequestRuleGroup = {
   conditions: RequestCondition[]
+  match?: 'all' | 'any'
   multiplier: string
   conditionText?: string
   matched?: boolean
@@ -389,6 +390,15 @@ const TIME_FUNC_RANGES: Record<TimeFunc, [number, number]> = {
   weekday: [0, 6],
   month: [1, 12],
   day: [1, 31],
+  clock: [0, 1439],
+}
+
+export function formatClockMinutes(value: string): string {
+  if (!isTimeValueInRange('clock', value)) return ''
+  const minutes = Number(value)
+  return [Math.floor(minutes / 60), minutes % 60]
+    .map((part) => String(part).padStart(2, '0'))
+    .join(':')
 }
 
 function isTimeValueInRange(timeFunc: TimeFunc, text: string): boolean {
@@ -400,21 +410,24 @@ function isTimeValueInRange(timeFunc: TimeFunc, text: string): boolean {
 }
 
 function tryParseTimeCondition(expr: string): RequestCondition | null {
-  let m = expr.match(
-    /^(hour|minute|weekday|month|day)\("([^"]+)"\) >= ([\d.eE+-]+) (?:&&|\|\|) \1\("\2"\) < ([\d.eE+-]+)$/
+  const source = unwrapExpressionParens(expr)
+  if (source.includes('clock(')) return null
+  const unwrapped = source.replaceAll(
+    /\(hour\(("[^"]+")\) \* 60 \+ minute\(\1\)\)/g,
+    'clock($1)'
   )
-  if (!m) {
-    m = expr.match(
-      /^\((hour|minute|weekday|month|day)\("([^"]+)"\) >= ([\d.eE+-]+) (?:&&|\|\|) \1\("\2"\) < ([\d.eE+-]+)\)$/
-    )
-  }
+  let m = unwrapped.match(
+    /^(hour|minute|weekday|month|day|clock)\("([^"]+)"\) >= ([\d.eE+-]+) (&&|\|\|) \1\("\2"\) (<|<=) ([\d.eE+-]+)$/
+  )
   if (m) {
     // Reject invalid bounds at parse time too: an unparseable rule keeps the
     // editor in raw mode, while a leniently parsed one would be silently
     // dropped when the visual editor rebuilds the expression.
     if (
       !isTimeValueInRange(m[1] as TimeFunc, m[3]) ||
-      !isTimeValueInRange(m[1] as TimeFunc, m[4])
+      !isTimeValueInRange(m[1] as TimeFunc, m[6]) ||
+      m[4] !== (Number(m[3]) > Number(m[6]) ? '||' : '&&') ||
+      m[5] !== (m[1] === 'clock' ? '<=' : '<')
     ) {
       return null
     }
@@ -425,18 +438,24 @@ function tryParseTimeCondition(expr: string): RequestCondition | null {
       mode: MATCH_RANGE,
       value: '',
       rangeStart: m[3],
-      rangeEnd: m[4],
+      rangeEnd: m[6],
     }
   }
-  m = expr.match(
-    /^(hour|minute|weekday|month|day)\("([^"]+)"\) (==|>=|<) ([\d.eE+-]+)$/
+  m = unwrapped.match(
+    /^(hour|minute|weekday|month|day|clock)\("([^"]+)"\) (==|>=|<|<=) ([\d.eE+-]+)$/
   )
   if (m) {
-    if (!isTimeValueInRange(m[1] as TimeFunc, m[4])) return null
+    if (
+      !isTimeValueInRange(m[1] as TimeFunc, m[4]) ||
+      (m[3] === '<=' && m[1] !== 'clock')
+    ) {
+      return null
+    }
     const opMap: Record<string, string> = {
       '==': MATCH_EQ,
       '>=': MATCH_GTE,
       '<': MATCH_LT,
+      '<=': MATCH_LTE,
     }
     return {
       source: 'time',
@@ -522,6 +541,8 @@ function tryParseTimeRangePair(
   const tb = b as TimeCondition
   if (ta.timeFunc !== tb.timeFunc || ta.timezone !== tb.timezone) return null
   if (ta.mode !== MATCH_GTE || tb.mode !== MATCH_LT) return null
+  if (ta.timeFunc === 'clock') return null
+  if (Number(ta.value) > Number(tb.value)) return null
   return {
     source: 'time',
     timeFunc: ta.timeFunc,
@@ -535,40 +556,55 @@ function tryParseTimeRangePair(
 
 function tryParseRequestConditions(
   conditionStr: string
-): RequestCondition[] | null {
+): Pick<RequestRuleGroup, 'conditions' | 'match'> | null {
   // A single time range like hour(tz) >= 9 && hour(tz) < 12 must stay one
   // MATCH_RANGE condition instead of being split into two scalar conditions.
-  const wholeTimeCond = tryParseTimeCondition(conditionStr.trim())
-  if (wholeTimeCond) return [wholeTimeCond]
+  const expression = unwrapExpressionParens(conditionStr)
+  const singleCondition = tryParseRequestCondition(expression)
+  if (singleCondition) return { conditions: [singleCondition] }
 
-  const andParts = splitTopLevelAnd(conditionStr)
+  const orParts = splitExpressionAtTopLevel(expression, '||')
   const conditions: RequestCondition[] = []
+  if (orParts.length > 1) {
+    if (compileBillingExpression(expression).status !== 'ready') return null
+    for (const part of orParts) {
+      const condition = tryParseRequestCondition(unwrapExpressionParens(part))
+      if (!condition) return null
+      conditions.push(condition)
+    }
+    return { conditions, match: 'any' }
+  }
+
+  const andParts = splitTopLevelAnd(expression)
   for (let i = 0; i < andParts.length; i += 1) {
     const part = andParts[i].trim()
     // Adjacent matching time bounds (fn >= X && fn < Y) form one range; merge
     // them so the visual editor keeps a single MATCH_RANGE row even when
     // other conditions follow in the same group.
     const next = i + 1 < andParts.length ? andParts[i + 1].trim() : ''
-    const merged = next ? tryParseTimeRangePair(part, next) : null
+    const merged = next
+      ? (tryParseTimeRangePair(part, next) ??
+        tryParseRequestCondition(`${part} && ${next}`))
+      : null
     if (merged) {
       conditions.push(merged)
       i += 1
       continue
     }
-    const condition = tryParseRequestCondition(part)
+    const condition = tryParseRequestCondition(unwrapExpressionParens(part))
     if (!condition) return null
     conditions.push(condition)
   }
-  return conditions.length > 0 ? conditions : null
+  return conditions.length > 0 ? { conditions } : null
 }
 
 function tryParseRuleGroupFactor(part: string): RequestRuleGroup | null {
   const m = part.match(/^\((.+) \? ([\d.eE+-]+) : 1\)$/s)
   if (!m) return null
 
-  const conditions = tryParseRequestConditions(m[1])
-  if (!conditions) return null
-  return { conditions, multiplier: m[2] }
+  const parsed = tryParseRequestConditions(m[1])
+  if (!parsed) return null
+  return { ...parsed, multiplier: m[2] }
 }
 
 export function requestRuleGroupsFromTrace(
@@ -577,7 +613,8 @@ export function requestRuleGroupsFromTrace(
   return requestRules.map((rule) => {
     const conditionText = rule.cond.trim()
     return {
-      conditions: tryParseRequestConditions(conditionText) || [],
+      conditions: [],
+      ...tryParseRequestConditions(conditionText),
       multiplier: String(rule.multiplier),
       conditionText,
       matched: rule.matched,
@@ -693,12 +730,18 @@ export function createEmptyTimeRuleGroup(): RequestRuleGroup {
 
 export type MatchOption = { value: string; labelKey: string }
 
-export function getRequestRuleMatchOptions(source: string): MatchOption[] {
+export function getRequestRuleMatchOptions(
+  source: string,
+  timeFunc?: TimeFunc
+): MatchOption[] {
   if (source === SOURCE_TIME) {
     return [
       { value: MATCH_EQ, labelKey: 'Equals' },
       { value: MATCH_GTE, labelKey: 'Greater than or equal' },
       { value: MATCH_LT, labelKey: 'Less than' },
+      ...(timeFunc === 'clock'
+        ? [{ value: MATCH_LTE, labelKey: 'Less than or equal' }]
+        : []),
       { value: MATCH_RANGE, labelKey: 'Overnight range' },
     ]
   }
@@ -722,7 +765,7 @@ export function getRequestRuleMatchOptions(source: string): MatchOption[] {
 // ---------------------------------------------------------------------------
 
 function isTimeFunc(value: unknown): value is TimeFunc {
-  return typeof value === 'string' && TIME_FUNCS.includes(value as TimeFunc)
+  return value === 'clock' || TIME_FUNCS.some((probe) => probe === value)
 }
 
 export function normalizeCondition(
@@ -740,7 +783,7 @@ export function normalizeCondition(
     const timeFunc: TimeFunc = isTimeFunc(timeCond?.timeFunc)
       ? timeCond.timeFunc
       : 'hour'
-    const options = getRequestRuleMatchOptions(SOURCE_TIME)
+    const options = getRequestRuleMatchOptions(SOURCE_TIME, timeFunc)
     const mode = options.some((item) => item.value === timeCond?.mode)
       ? (timeCond?.mode as string)
       : MATCH_GTE
@@ -785,7 +828,8 @@ function buildTimeConditionExpr(cond: TimeCondition): string {
   const normalized = normalizeCondition(cond) as TimeCondition
   const { timeFunc, timezone, mode } = normalized
   const tz = JSON.stringify(timezone)
-  const fn = `${timeFunc}(${tz})`
+  const clock = timeFunc === 'clock'
+  const fn = clock ? `(hour(${tz}) * 60 + minute(${tz}))` : `${timeFunc}(${tz})`
 
   if (mode === MATCH_RANGE) {
     const s = normalized.rangeStart.trim()
@@ -798,10 +842,9 @@ function buildTimeConditionExpr(cond: TimeCondition): string {
     // condition is not a tautology that always applies the multiplier.
     const sNum = Number(s)
     const eNum = Number(e)
-    if (sNum > eNum) {
-      return `${fn} >= ${s} || ${fn} < ${e}`
-    }
-    return `${fn} >= ${s} && ${fn} < ${e}`
+    const connector = sNum > eNum ? '||' : '&&'
+    const endOperator = clock ? '<=' : '<'
+    return `${fn} >= ${s} ${connector} ${fn} ${endOperator} ${e}`
   }
   const v = normalized.value.trim()
   if (!isTimeValueInRange(timeFunc, v)) return ''
@@ -809,6 +852,7 @@ function buildTimeConditionExpr(cond: TimeCondition): string {
     [MATCH_EQ]: '==',
     [MATCH_GTE]: '>=',
     [MATCH_LT]: '<',
+    [MATCH_LTE]: '<=',
   }
   return `${fn} ${opMap[mode] || '=='} ${v}`
 }
@@ -861,10 +905,16 @@ function buildRuleGroupFactor(group: RequestRuleGroup): string {
     .filter(Boolean)
   if (condExprs.length === 0) return ''
 
-  const combined =
-    condExprs.length === 1
-      ? condExprs[0]
-      : condExprs.map((e) => (e.includes(' || ') ? `(${e})` : e)).join(' && ')
+  if (condExprs.length === 1) return `(${condExprs[0]} ? ${multiplier} : 1)`
+
+  const any = group.match === 'any'
+  const combined = condExprs
+    .map((expression) =>
+      expression.includes(' || ') || (any && expression.includes(' && '))
+        ? `(${expression})`
+        : expression
+    )
+    .join(any ? ' || ' : ' && ')
   return `(${combined} ? ${multiplier} : 1)`
 }
 

@@ -16,7 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -26,6 +34,7 @@ import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 
+import { CNYWallet } from '../components/cny-wallet'
 import { RechargeFormCard } from '../components/recharge-form-card'
 
 const i18n = createInstance()
@@ -38,6 +47,107 @@ beforeEach(async () => {
     resources: { en, zh },
     interpolation: { escapeValue: false },
   })
+})
+
+it('preserves the eight-decimal wallet balance and submits the exact confirmed yuan amount', async () => {
+  await i18n.changeLanguage('en')
+  const wallet = {
+    data: {
+      success: true,
+      data: {
+        currency: 'CNY',
+        balance: '90071992.54740993',
+        enable_online_topup: true,
+        pay_methods: [{ type: 'alipay', name: 'Alipay' }],
+        min_topup: '1.00000000',
+        topups: { page: 1, page_size: 10, total: 0, items: [] },
+      },
+    },
+  }
+  const read = vi
+    .spyOn(api, 'get')
+    .mockImplementation(async (url) =>
+      url === '/api/subscription/cny/plans'
+        ? {
+            data: {
+              success: true,
+              data: [
+                {
+                  id: 1,
+                  title: 'CNY plan',
+                  price: '1.23000000',
+                  budget: '2.00000000',
+                  duration_unit: 'month',
+                  duration_value: 1,
+                  custom_seconds: 0,
+                },
+              ],
+            },
+          }
+        : wallet
+    )
+  const create = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      message: 'success',
+      url: 'https://pay.example.test/checkout',
+      data: { money: '12.34' },
+    },
+  })
+  const submit = vi
+    .spyOn(HTMLFormElement.prototype, 'submit')
+    .mockImplementation(() => undefined)
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  try {
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={queryClient}>
+          <CNYWallet />
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+    expect(await screen.findByText('¥90071992.54740993')).toBeVisible()
+    const amount = screen.getByLabelText('Amount (CNY)')
+    fireEvent.change(amount, { target: { value: '12.345' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(amount).toHaveAttribute('aria-invalid', 'true'))
+    expect(create).not.toHaveBeenCalled()
+    fireEvent.change(amount, { target: { value: '12.34' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('¥12.34')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce())
+    expect(create).toHaveBeenCalledWith(
+      '/api/user/cny/pay',
+      { amount: '12.34', payment_method: 'alipay' },
+      expect.anything()
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    )
+    create.mockResolvedValueOnce({ data: { success: true } })
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Pay with Balance' })
+    )
+    const subscription = await screen.findByRole('alertdialog')
+    expect(subscription).toHaveTextContent('¥1.23000000')
+    fireEvent.click(
+      within(subscription).getByRole('button', { name: 'Continue' })
+    )
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith('/api/subscription/cny/balance/pay', {
+        plan_id: 1,
+        order_id: expect.any(String),
+      })
+    )
+  } finally {
+    queryClient.clear()
+    submit.mockRestore()
+    create.mockRestore()
+    read.mockRestore()
+  }
 })
 
 it('translates billing history statuses and updates them when the language changes', async () => {

@@ -48,6 +48,7 @@ export function usePricingData(enabled = true) {
     if (!data?.data || !data?.vendors) return []
 
     const vendorMap = new Map(data.vendors.map((v) => [v.id, v]))
+    const cnyPrices = data.cny_prices
 
     return data.data.map((model) => {
       const vendor = model.vendor_id
@@ -60,6 +61,10 @@ export function usePricingData(enabled = true) {
         vendor_icon: vendor?.icon,
         vendor_description: vendor?.description,
         group_ratio: data.group_ratio,
+        cny_price:
+          cnyPrices?.chat?.[model.model_name] ??
+          cnyPrices?.image?.[model.model_name] ??
+          cnyPrices?.task?.[model.model_name],
       }
     })
   }, [data])

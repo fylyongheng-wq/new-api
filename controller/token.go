@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -10,12 +11,14 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 type tokenAutoGroupsInput struct {
@@ -36,12 +39,15 @@ type tokenRequest struct {
 	model.Token
 	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
-	AllowUserQuotaQuery *bool `json:"allow_user_quota_query"`
+	AllowUserQuotaQuery *bool   `json:"allow_user_quota_query"`
+	RemainingCNY        *string `json:"remaining_cny"`
 }
 
 type tokenResponse struct {
 	*model.Token
-	AutoGroups []string `json:"auto_groups"`
+	AutoGroups      []string `json:"auto_groups"`
+	RemainingCNY    string   `json:"remaining_cny,omitempty"`
+	BillingCurrency string   `json:"billing_currency,omitempty"`
 }
 
 func maxTokenQuota() int {
@@ -71,12 +77,42 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 	return &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups}
 }
 
-func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
+// tokenResponses 为人民币模式下的令牌列表和详情补上精确限额。
+func tokenResponses(userID int, tokens []*model.Token) ([]*tokenResponse, error) {
+	var balances map[int]string
+	if common.CNYBillingOnly() {
+		ids := make([]int, 0, len(tokens))
+		for _, token := range tokens {
+			ids = append(ids, token.Id)
+		}
+		var err error
+		balances, err = model.CNYTokenBalances(userID, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
 	maskedTokens := make([]*tokenResponse, 0, len(tokens))
 	for _, token := range tokens {
-		maskedTokens = append(maskedTokens, buildMaskedTokenResponse(token))
+		response := buildMaskedTokenResponse(token)
+		if balances != nil {
+			response.BillingCurrency = "CNY"
+		}
+		if !token.UnlimitedQuota {
+			response.RemainingCNY = balances[token.Id]
+		}
+		if balances != nil && (token.Status == common.TokenStatusEnabled || token.Status == common.TokenStatusExhausted) {
+			switch {
+			case token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp():
+				response.Status = common.TokenStatusExpired
+			case !token.UnlimitedQuota && (response.RemainingCNY == "" || response.RemainingCNY == "0.00000000"):
+				response.Status = common.TokenStatusExhausted
+			default:
+				response.Status = common.TokenStatusEnabled
+			}
+		}
+		maskedTokens = append(maskedTokens, response)
 	}
-	return maskedTokens
+	return maskedTokens, nil
 }
 
 func getTokenRequestUserGroup(c *gin.Context) (string, error) {
@@ -139,7 +175,12 @@ func GetAllTokens(c *gin.Context) {
 	}
 	total, _ := model.CountUserTokens(userId)
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	items, err := tokenResponses(userId, tokens)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
 }
 
@@ -156,7 +197,12 @@ func SearchTokens(c *gin.Context) {
 		return
 	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	items, err := tokenResponses(userId, tokens)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
 }
 
@@ -172,7 +218,12 @@ func GetToken(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, buildMaskedTokenResponse(token))
+	items, err := tokenResponses(userId, []*model.Token{token})
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, items[0])
 }
 
 func GetTokenAutoGroups(c *gin.Context) {
@@ -218,6 +269,22 @@ func GetTokenStatus(c *gin.Context) {
 	expiredAt := token.ExpiredTime
 	if expiredAt == -1 {
 		expiredAt = 0
+	}
+	if common.CNYBillingOnly() {
+		balances, err := model.CNYTokenBalances(userId, []int{token.Id})
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		balance := balances[token.Id]
+		if token.UnlimitedQuota {
+			balance = ""
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"object": "credit_summary", "billing_currency": "CNY", "remaining_cny": balance,
+			"unlimited_quota": token.UnlimitedQuota, "expires_at": expiredAt * 1000,
+		})
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"object":          "credit_summary",
@@ -271,8 +338,30 @@ func GetTokenUsage(c *gin.Context) {
 		"model_limits_enabled": token.ModelLimitsEnabled,
 		"expires_at":           expiredAt,
 	}
-	// 用户额度只在令牌允许时返回；IP 白名单已由 TokenAuthReadOnly 检查。
-	if token.AllowUserQuotaQuery {
+	if common.CNYBillingOnly() {
+		balances, err := model.CNYTokenBalances(token.UserId, []int{token.Id})
+		if err != nil {
+			common.ApiErrorI18n(c, i18n.MsgTokenGetInfoFailed)
+			return
+		}
+		delete(data, "total_granted")
+		delete(data, "total_used")
+		delete(data, "total_available")
+		data["billing_currency"] = "CNY"
+		if !token.UnlimitedQuota {
+			data["remaining_cny"] = balances[token.Id]
+		}
+		if token.AllowUserQuotaQuery {
+			var wallet model.CNYWallet
+			err := model.DB.Where("user_id = ?", token.UserId).Take(&wallet).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				common.ApiErrorI18n(c, i18n.MsgTokenGetInfoFailed)
+				return
+			}
+			data["user_quota"] = gin.H{"remaining_cny": wallet.Balance.String()}
+		}
+		// 用户额度只在令牌允许时返回；IP 白名单已由 TokenAuthReadOnly 检查。
+	} else if token.AllowUserQuotaQuery {
 		userQuota, err := model.GetUserQuota(token.UserId, false)
 		var userUsedQuota int
 		if err == nil {
@@ -296,6 +385,15 @@ func GetTokenUsage(c *gin.Context) {
 	})
 }
 
+// tokenCNYAmount 只在人民币模式下读取显式设置的有限额金额。
+func tokenCNYAmount(request tokenRequest) (*billingexpr.CNYAmount, error) {
+	if request.Token.UnlimitedQuota || request.RemainingCNY == nil {
+		return nil, nil
+	}
+	amount, err := model.ParseCNYAmount(*request.RemainingCNY)
+	return &amount, err
+}
+
 func AddToken(c *gin.Context) {
 	request := tokenRequest{}
 	err := c.ShouldBindJSON(&request)
@@ -311,7 +409,7 @@ func AddToken(c *gin.Context) {
 	params := tokenAuditParams(c)
 	params["name"] = token.Name
 	// 非无限额度时，检查额度值是否超出有效范围
-	if !token.UnlimitedQuota {
+	if !common.CNYBillingOnly() && !token.UnlimitedQuota {
 		if token.RemainQuota < 0 {
 			common.ApiErrorT(c, "Quota value cannot be negative")
 			return
@@ -364,7 +462,21 @@ func AddToken(c *gin.Context) {
 		AutoGroups:         token.AutoGroups,
 	}
 	cleanToken.AllowUserQuotaQuery = request.AllowUserQuotaQuery == nil || *request.AllowUserQuotaQuery
-	err = cleanToken.Insert()
+	if common.CNYBillingOnly() {
+		amount, parseErr := tokenCNYAmount(request)
+		if parseErr != nil {
+			common.ApiError(c, parseErr)
+			return
+		}
+		if !cleanToken.UnlimitedQuota && amount == nil {
+			common.ApiErrorT(c, "Enter a valid CNY amount with up to 8 decimal places")
+			return
+		}
+		cleanToken.RemainQuota = 0
+		err = model.SaveCNYToken(&cleanToken, amount)
+	} else {
+		err = cleanToken.Insert()
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -417,7 +529,7 @@ func UpdateToken(c *gin.Context) {
 		common.ApiErrorT(c, "Token name is too long")
 		return
 	}
-	if !token.UnlimitedQuota {
+	if !common.CNYBillingOnly() && !token.UnlimitedQuota {
 		if token.RemainQuota < 0 {
 			common.ApiErrorT(c, "Quota value cannot be negative")
 			return
@@ -440,7 +552,7 @@ func UpdateToken(c *gin.Context) {
 			common.ApiErrorT(c, "Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")
 			return
 		}
-		if cleanToken.Status == common.TokenStatusExhausted && cleanToken.RemainQuota <= 0 && !cleanToken.UnlimitedQuota {
+		if !common.CNYBillingOnly() && cleanToken.Status == common.TokenStatusExhausted && cleanToken.RemainQuota <= 0 && !cleanToken.UnlimitedQuota {
 			common.ApiErrorT(c, "Token quota is exhausted and cannot be enabled. Please modify the remaining quota or set it to unlimited")
 			return
 		}
@@ -451,7 +563,9 @@ func UpdateToken(c *gin.Context) {
 		// If you add more fields, please also update token.Update()
 		cleanToken.Name = token.Name
 		cleanToken.ExpiredTime = token.ExpiredTime
-		cleanToken.RemainQuota = token.RemainQuota
+		if !common.CNYBillingOnly() {
+			cleanToken.RemainQuota = token.RemainQuota
+		}
 		cleanToken.UnlimitedQuota = token.UnlimitedQuota
 		cleanToken.ModelLimitsEnabled = token.ModelLimitsEnabled
 		cleanToken.ModelLimits = token.ModelLimits
@@ -470,7 +584,27 @@ func UpdateToken(c *gin.Context) {
 			}
 		}
 	}
-	err = cleanToken.Update()
+	if common.CNYBillingOnly() && statusOnly == "" {
+		amount, parseErr := tokenCNYAmount(request)
+		if parseErr != nil {
+			common.ApiError(c, parseErr)
+			return
+		}
+		if !cleanToken.UnlimitedQuota && amount == nil {
+			balances, getErr := model.CNYTokenBalances(userId, []int{cleanToken.Id})
+			if getErr != nil {
+				common.ApiError(c, getErr)
+				return
+			}
+			if balances[cleanToken.Id] == "" {
+				common.ApiErrorT(c, "Enter a valid CNY amount with up to 8 decimal places")
+				return
+			}
+		}
+		err = model.SaveCNYToken(cleanToken, amount)
+	} else {
+		err = cleanToken.Update()
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -484,6 +618,7 @@ func UpdateToken(c *gin.Context) {
 			name    string
 			changed bool
 		}{
+			{"remaining_cny", common.CNYBillingOnly() && request.RemainingCNY != nil},
 			{"name", previous.Name != cleanToken.Name},
 			{"expired_time", previous.ExpiredTime != cleanToken.ExpiredTime},
 			{"remain_quota", previous.RemainQuota != cleanToken.RemainQuota},
@@ -504,11 +639,12 @@ func UpdateToken(c *gin.Context) {
 		params["changed_fields"] = changedFields
 	}
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    buildMaskedTokenResponse(cleanToken),
-	})
+	items, err := tokenResponses(userId, []*model.Token{cleanToken})
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, items[0])
 }
 
 type TokenBatch struct {

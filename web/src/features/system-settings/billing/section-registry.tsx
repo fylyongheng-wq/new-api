@@ -25,6 +25,8 @@ import { PaymentSettingsSection } from '../integrations/payment-settings-section
 import { RatioSettingsCard } from '../models/ratio-settings-card'
 import type { BillingSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+import { CNYPricingSection } from './cny-pricing-section'
+import { CNYPlansSection } from './cny-plans-section'
 
 const getModelDefaults = (settings: BillingSettings) => ({
   ModelPrice: settings.ModelPrice,
@@ -114,6 +116,24 @@ const BILLING_SECTIONS = [
         visibleTabs={['models', 'unset-models', 'tool-prices', 'upstream-sync']}
       />
     ),
+  },
+  {
+    id: 'cny-pricing',
+    titleKey: 'CNY Pricing',
+    build: (settings: BillingSettings) => (
+      <CNYPricingSection
+        defaultValues={{
+          chat: settings['billing_setting.cny_chat_prices'],
+          image: settings['billing_setting.cny_image_prices'],
+          task: settings['billing_setting.cny_task_prices'],
+        }}
+      />
+    ),
+  },
+  {
+    id: 'cny-plans',
+    titleKey: 'CNY Subscription Plans',
+    build: () => <CNYPlansSection />,
   },
   {
     id: 'group-pricing',

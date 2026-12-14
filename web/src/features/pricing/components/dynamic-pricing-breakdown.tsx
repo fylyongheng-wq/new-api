@@ -32,8 +32,10 @@ import {
   MATCH_EXISTS,
   MATCH_GTE,
   MATCH_LT,
+  MATCH_LTE,
   MATCH_RANGE,
   SOURCE_TIME,
+  formatClockMinutes,
   parseTiersFromExpr,
   requestRuleGroupsFromTrace,
   splitBillingExprAndRequestRules,
@@ -143,6 +145,7 @@ const OP_LABELS: Record<string, string> = {
 const TIME_FUNC_LABELS: Record<string, string> = {
   hour: 'Hour',
   minute: 'Minute',
+  clock: 'Time',
   weekday: 'Weekday',
   month: 'Month',
   day: 'Day',
@@ -235,15 +238,21 @@ function describeCondition(
   if (cond.source === SOURCE_TIME) {
     const fn = t(TIME_FUNC_LABELS[cond.timeFunc] || cond.timeFunc)
     const tz = cond.timezone || 'UTC'
+    const clock = cond.timeFunc === 'clock'
     if (cond.mode === MATCH_RANGE) {
+      if (clock) {
+        return `${fn} ${formatClockMinutes(cond.rangeStart)}–${formatClockMinutes(cond.rangeEnd)} (${tz})`
+      }
       return `${fn} ${cond.rangeStart}:00~${cond.rangeEnd}:00 (${tz})`
     }
     const opMap: Record<string, string> = {
       [MATCH_EQ]: '=',
       [MATCH_GTE]: '≥',
       [MATCH_LT]: '<',
+      [MATCH_LTE]: '≤',
     }
-    return `${fn} ${opMap[cond.mode] || '='} ${cond.value} (${tz})`
+    const value = clock ? formatClockMinutes(cond.value) : cond.value
+    return `${fn} ${opMap[cond.mode] || '='} ${value} (${tz})`
   }
   const src = cond.source === 'header' ? t('Header') : t('Body param')
   const path = cond.path || ''
@@ -272,7 +281,7 @@ function describeGroup(
   }
   const description = (group.conditions || [])
     .map((condition) => describeCondition(condition, t))
-    .join(' && ')
+    .join(group.match === 'any' ? ' || ' : ' && ')
   return description || group.conditionText || ''
 }
 

@@ -108,8 +108,14 @@ func newPluginGenerationBuilder(staticRoutes []gin.RouteInfo, trustedProxies []s
 func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, group jsplugin.RouteGroup) []gin.HandlerFunc {
 	binding := group.Bindings[0]
 	keys := make([]string, 0, len(group.Bindings))
+	queryOnly := true
 	for _, candidate := range group.Bindings {
 		keys = append(keys, candidate.Plugin.Meta.Key)
+		queryOnly = queryOnly && candidate.Route.Type == jsplugin.RouteTypeQuery
+	}
+	auth := middleware.TokenAuth()
+	if queryOnly {
+		auth = middleware.TokenAuthTaskRead()
 	}
 	pinRoute := func(c *gin.Context) {
 		pinnedGeneration := generation
@@ -148,7 +154,7 @@ func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, group
 	return []gin.HandlerFunc{
 		pinRoute,
 		middleware.NativeRouteCredential(keys...),
-		middleware.TokenAuth(),
+		auth,
 		middleware.SystemPerformanceCheck(),
 		middleware.ModelRequestRateLimit(),
 		middleware.PrepareTaskPluginRoute(),

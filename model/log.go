@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 
 	"gorm.io/gorm"
 )
@@ -685,13 +687,14 @@ func streamLogs(tx *gorm.DB, order string, fn func(*Log) error) error {
 }
 
 type Stat struct {
-	Quota int `json:"quota"`
-	Rpm   int `json:"rpm"`
-	Tpm   int `json:"tpm"`
+	Quota     int    `json:"quota"`
+	Rpm       int    `json:"rpm"`
+	Tpm       int    `json:"tpm"`
+	CNYAmount string `json:"cny_amount,omitempty"`
 }
 
 func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string) (stat Stat, err error) {
-	tx := LOG_DB.Table("logs").Select("COALESCE(sum(quota), 0) quota")
+	tx := LOG_DB.Table("logs")
 
 	// 为rpm和tpm创建单独的查询
 	rpmTpmQuery := LOG_DB.Table("logs").Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm")
@@ -734,7 +737,12 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	rpmTpmQuery = rpmTpmQuery.Where("created_at >= ?", time.Now().Add(-60*time.Second).Unix())
 
 	// 执行查询
-	if err := tx.Scan(&stat).Error; err != nil {
+	if err := tx.Session(&gorm.Session{}).Select("COALESCE(sum(quota), 0) quota").Scan(&stat).Error; err != nil {
+		common.SysError(common.LogText("failed to query log stat: %s", err.Error()))
+		return stat, common.NewMessage("Failed to query statistics")
+	}
+	stat.CNYAmount, err = sumCNYLogAmount(tx)
+	if err != nil {
 		common.SysError(common.LogText("failed to query log stat: %s", err.Error()))
 		return stat, common.NewMessage("Failed to query statistics")
 	}
@@ -750,6 +758,45 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	stat.Tpm = rateStat.Tpm
 
 	return stat, nil
+}
+
+// sumCNYLogAmount 精确汇总同一筛选范围中的人民币消费，不把旧额度混入。
+func sumCNYLogAmount(query *gorm.DB) (string, error) {
+	rows, err := query.Session(&gorm.Session{}).Select("other").
+		Where("other LIKE ?", `%"billing_currency"%"CNY"%`).Rows()
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+
+	total := decimal.Zero
+	found := false
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return "", err
+		}
+		var charge struct {
+			Currency string `json:"billing_currency"`
+			Amount   string `json:"billing_amount"`
+		}
+		if err := common.UnmarshalJsonStr(raw, &charge); err != nil || charge.Currency != "CNY" {
+			continue
+		}
+		amount, err := decimal.NewFromString(charge.Amount)
+		if err != nil || amount.Exponent() != -8 || len(charge.Amount) > 20 || amount.IsNegative() {
+			return "", fmt.Errorf("invalid recorded CNY charge")
+		}
+		total = total.Add(amount)
+		found = true
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if !found {
+		return "", nil
+	}
+	return total.StringFixed(8), nil
 }
 
 func SumUsedToken(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string) (token int) {

@@ -116,6 +116,7 @@ export function ApiKeysMutateDrawer({
   const [initializedTarget, setInitializedTarget] = useState<string | null>(
     null
   )
+  const cnyOnly = status?.cny_billing_only === true
   const defaultUseAutoGroup = status?.default_use_auto_group === true
 
   // Fetch models
@@ -196,8 +197,8 @@ export function ApiKeysMutateDrawer({
       ? Number(autoGroupsData?.data?.max_count)
       : 5
   const schema = useMemo(
-    () => getApiKeyFormSchema(t, maxAutoGroups),
-    [t, maxAutoGroups]
+    () => getApiKeyFormSchema(t, maxAutoGroups, cnyOnly),
+    [t, maxAutoGroups, cnyOnly]
   )
 
   const form = useForm<ApiKeyFormValues>({
@@ -223,7 +224,7 @@ export function ApiKeysMutateDrawer({
       return
     }
     if (isUpdate && (!apiKeyFetched || apiKeyFetching)) return
-    if (!isUpdate && statusLoading) return
+    if (statusLoading) return
 
     const target = isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
     if (initializedTarget === target) return
@@ -290,12 +291,15 @@ export function ApiKeysMutateDrawer({
   const onSubmit = async (data: ApiKeyFormValues) => {
     setIsSubmitting(true)
     try {
-      const basePayload = transformFormDataToPayload(data)
+      const basePayload = transformFormDataToPayload(data, cnyOnly)
 
       if (isUpdate && currentRow) {
         const result = await updateApiKey({
           ...basePayload,
           id: currentRow.id,
+          remaining_cny: form.getFieldState('remaining_cny').isDirty
+            ? basePayload.remaining_cny
+            : undefined,
         })
         if (result.success) {
           toast.success(t(SUCCESS_MESSAGES.API_KEY_UPDATED))
@@ -611,7 +615,28 @@ export function ApiKeysMutateDrawer({
                 icon={<WalletCards className='size-4' />}
                 iconTone='success'
               />
-              {!unlimitedQuota && (
+              {!unlimitedQuota && cnyOnly && (
+                <FormField
+                  control={form.control}
+                  name='remaining_cny'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        {t('Quota ({{currency}})', { currency: 'CNY' })}
+                      </FormLabel>
+                      <FormControl>
+                        <Input
+                          {...field}
+                          value={field.value ?? ''}
+                          inputMode='decimal'
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              )}
+              {!unlimitedQuota && !cnyOnly && (
                 <FormField
                   control={form.control}
                   name='remain_quota_dollars'
